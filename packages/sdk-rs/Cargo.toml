@@ -1,0 +1,52 @@
+[package]
+name = "localats"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Offline, evidence-grounded resume-to-JD audit engine and ONNX reader for LocalATS"
+repository = "https://github.com/cognical-si/localats"
+homepage = "https://github.com/cognical-si/localats"
+documentation = "https://docs.rs/localats"
+readme = "README.md"
+keywords = ["ats", "resume", "nlp", "onnx", "recruiting"]
+categories = ["text-processing", "science"]
+include = [
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "src/**/*",
+    "data/**/*",
+]
+
+[features]
+default = ["native-fs"]
+native-fs = ["dep:cap-primitives"]
+onnx = ["native-fs", "dep:ort"]
+onnx-coreml = ["onnx", "ort/coreml"]
+onnx-directml = ["onnx", "ort/directml"]
+onnx-cuda = ["onnx", "ort/cuda"]
+docx = ["dep:zip"]
+cli = ["native-fs", "dep:clap", "onnx"]
+
+[dependencies]
+cap-primitives = { version = "4.0", optional = true }
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"
+thiserror = "2.0"
+unicode-general-category = "1.1"
+unicode-normalization = "0.1"
+
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = ["std", "load-dynamic", "api-21"] }
+zip = { version = "2.4", optional = true, default-features = false, features = ["deflate"] }
+clap = { version = "4.5", optional = true, features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "localats-rs"
+path = "src/bin/localats.rs"
+required-features = ["cli"]

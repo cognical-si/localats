@@ -1,0 +1,4 @@
+[workspace]
+members = ["packages/sdk-rs", "packages/sdk-py"]
+exclude = ["packages/sdk-wasm"]
+resolver = "2"
