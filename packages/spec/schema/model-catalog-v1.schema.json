@@ -45,8 +45,9 @@
         },
         "tier": {
           "enum": [
+            "browser-24m",
             "browser-32m",
-            "pro-150m",
+            "pro-68m",
             "server-1b"
           ]
         },
@@ -74,7 +75,7 @@
         },
         "id": {
           "type": "string",
-          "pattern": "^localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*$"
+          "pattern": "^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*$"
         },
         "languages": {
           "type": "array",
@@ -96,8 +97,9 @@
         },
         "tier": {
           "enum": [
+            "browser-24m",
             "browser-32m",
-            "pro-150m",
+            "pro-68m",
             "server-1b"
           ]
         },
@@ -108,7 +110,7 @@
         },
         "version": {
           "type": "string",
-          "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          "pattern": "^[12]\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
         },
         "manifest": {
           "allOf": [
@@ -124,6 +126,15 @@
           ]
         },
         "tokenizerBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "configSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "configBytes": {
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
@@ -244,7 +255,7 @@
             },
             "rulesetVersion": {
               "type": "string",
-              "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+              "pattern": "^[12]\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
             }
           },
           "required": [

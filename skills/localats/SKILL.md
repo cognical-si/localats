@@ -9,7 +9,7 @@ Prefer an already-installed local tool. Use the version-pinned npm command with 
 
 ```sh
 localats-mcp --allow-dir /path/to/documents --offline
-npm exec --offline --no --package=@cognical/localats-mcp@1.1.3 -- localats audit /path/to/documents/resume.txt /path/to/documents/job.txt --allow-dir /path/to/documents --offline --json
+npm exec --offline --no --package=@cognical/localats-mcp@2.0.0 -- localats audit /path/to/documents/resume.txt /path/to/documents/job.txt --allow-dir /path/to/documents --offline --json
 localats-py audit /path/to/documents/resume.txt /path/to/documents/job.txt --json
 ```
 

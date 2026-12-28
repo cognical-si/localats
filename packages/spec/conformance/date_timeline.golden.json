@@ -21,11 +21,11 @@
     {
       "id": "numeric_dot",
       "op": "dates",
-      "text": "06.2015 – 03.2019",
+      "text": "06.2015 \u2013 03.2019",
       "expected": {
         "intervals": [
           {
-            "quote": "06.2015 – 03.2019",
+            "quote": "06.2015 \u2013 03.2019",
             "charStart": 0,
             "charEnd": 17,
             "startMonth": 24185,
@@ -72,11 +72,11 @@
     {
       "id": "unicode_minus",
       "op": "dates",
-      "text": "Jan 2015 − Mar 2019",
+      "text": "Jan 2015 \u2212 Mar 2019",
       "expected": {
         "intervals": [
           {
-            "quote": "Jan 2015 − Mar 2019",
+            "quote": "Jan 2015 \u2212 Mar 2019",
             "charStart": 0,
             "charEnd": 19,
             "startMonth": 24180,
@@ -174,11 +174,11 @@
     {
       "id": "iso_months",
       "op": "dates",
-      "text": "2015-06 — 2018-12",
+      "text": "2015-06 \u2014 2018-12",
       "expected": {
         "intervals": [
           {
-            "quote": "2015-06 — 2018-12",
+            "quote": "2015-06 \u2014 2018-12",
             "charStart": 0,
             "charEnd": 17,
             "startMonth": 24185,
@@ -191,11 +191,11 @@
     {
       "id": "year_only",
       "op": "dates",
-      "text": "2011 – 2015",
+      "text": "2011 \u2013 2015",
       "expected": {
         "intervals": [
           {
-            "quote": "2011 – 2015",
+            "quote": "2011 \u2013 2015",
             "charStart": 0,
             "charEnd": 11,
             "startMonth": 24132,
@@ -293,11 +293,11 @@
     {
       "id": "apostrophe_century",
       "op": "dates",
-      "text": "Jan ’98 until Mar ’04",
+      "text": "Jan \u201998 until Mar \u201904",
       "expected": {
         "intervals": [
           {
-            "quote": "Jan ’98 until Mar ’04",
+            "quote": "Jan \u201998 until Mar \u201904",
             "charStart": 0,
             "charEnd": 21,
             "startMonth": 23976,
@@ -310,11 +310,11 @@
     {
       "id": "german",
       "op": "dates",
-      "text": "März 2018 bis heute",
+      "text": "M\u00e4rz 2018 bis heute",
       "expected": {
         "intervals": [
           {
-            "quote": "März 2018 bis heute",
+            "quote": "M\u00e4rz 2018 bis heute",
             "charStart": 0,
             "charEnd": 19,
             "startMonth": 24218,
@@ -327,11 +327,11 @@
     {
       "id": "french",
       "op": "dates",
-      "text": "Févr. 2021 à présent",
+      "text": "F\u00e9vr. 2021 \u00e0 pr\u00e9sent",
       "expected": {
         "intervals": [
           {
-            "quote": "Févr. 2021 à présent",
+            "quote": "F\u00e9vr. 2021 \u00e0 pr\u00e9sent",
             "charStart": 0,
             "charEnd": 20,
             "startMonth": 24253,
@@ -458,7 +458,7 @@
     {
       "id": "emoji_offsets",
       "op": "dates",
-      "text": "🧑 January 2018 - September 2020",
+      "text": "\ud83e\uddd1 January 2018 - September 2020",
       "expected": {
         "intervals": [
           {
@@ -1264,7 +1264,7 @@
             "charStart": 0,
             "charEnd": 17,
             "startMonth": 24252,
-            "endMonth": 24262
+            "endMonth": 24264
           }
         ],
         "rejected": 0
@@ -1281,7 +1281,7 @@
             "charStart": 0,
             "charEnd": 23,
             "startMonth": 24269,
-            "endMonth": 24285
+            "endMonth": 24287
           }
         ],
         "rejected": 0

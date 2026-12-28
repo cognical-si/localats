@@ -24,3 +24,10 @@ venv/
 *.onnx
 *.safetensors
 .cache/
+
+# Rust & native extension build outputs
+target/
+packages/sdk-py/localats/*.so
+packages/sdk-py/localats/*.pyd
+packages/sdk-ts/src/core/generated/
+packages/sdk-ts/src/core/integrity.ts

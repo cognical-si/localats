@@ -67,7 +67,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*$"
+        "pattern": "^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*$"
       },
       "uniqueItems": true
     }

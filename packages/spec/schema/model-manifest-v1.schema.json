@@ -18,15 +18,15 @@
     },
     "id": {
       "type": "string",
-      "pattern": "^localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*$"
+      "pattern": "^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*$"
     },
     "version": {
       "type": "string",
-      "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+      "pattern": "^[12]\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
     "filename": {
       "type": "string",
-      "pattern": "^localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*\\.(onnx|safetensors)$"
+      "pattern": "^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*\\.(onnx|safetensors)$"
     },
     "bytes": {
       "type": "integer",
@@ -60,6 +60,23 @@
       "type": "boolean",
       "description": "Dynamic INT8 quantization uses overflow-safe reduced activation range."
     },
+    "jdOnlyBio": {
+      "type": "boolean",
+      "description": "Requirement BIO extraction head operates strictly over job-description tokens."
+    },
+    "jdOnlyBioPass": {
+      "type": "boolean",
+      "description": "Legacy compatibility alias for jdOnlyBio."
+    },
+    "includeNullSlot": {
+      "type": "boolean",
+      "description": "Evidence span head includes an explicit null-evidence slot."
+    },
+    "supportHeadType": {
+      "type": "string",
+      "enum": ["flat", "factored"],
+      "description": "Support classification head structure."
+    },
     "calibration": {
       "type": "object",
       "required": [
@@ -74,7 +91,9 @@
         "classBias": {
           "type": "array",
           "items": {
-            "type": "number"
+            "type": "number",
+            "minimum": -0.75,
+            "maximum": 0.75
           },
           "minItems": 4,
           "maxItems": 4

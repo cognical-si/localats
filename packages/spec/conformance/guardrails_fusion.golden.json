@@ -2192,6 +2192,27 @@
       "text": "Production ownership of Python and Kubernetes.",
       "resume": "Skills: Python, Kubernetes",
       "expected": false
+    },
+    {
+      "id": "production_scope_rescue_alternative_missing_one_skill_work",
+      "op": "production_rescue",
+      "text": "Production experience with Kafka or Rabbit MQ.",
+      "resume": "Experience:\n- Deployed Kafka event pipelines in production serving 200k daily users.",
+      "expected": true
+    },
+    {
+      "id": "production_scope_rescue_conjunctive_missing_one_skill_work",
+      "op": "production_rescue",
+      "text": "Production experience with Kafka and Rabbit MQ.",
+      "resume": "Experience:\n- Deployed Kafka event pipelines in production serving 200k daily users.",
+      "expected": false
+    },
+    {
+      "id": "production_scope_rescue_alternative_missing_all_skill_work",
+      "op": "production_rescue",
+      "text": "Production experience with Kafka or Rabbit MQ.",
+      "resume": "Experience:\n- Deployed Python services in production serving 200k daily users.",
+      "expected": false
     }
   ]
 }

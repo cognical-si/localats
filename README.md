@@ -1,14 +1,16 @@
 <div align="center">
 
-<a href=".github/assets/logo-light.png#gh-light-mode-only"><img src=".github/assets/logo-light.png" alt="LocalATS" width="400"></a>
-<a href=".github/assets/logo-dark.png#gh-dark-mode-only"><img src=".github/assets/logo-dark.png" alt="LocalATS" width="400"></a>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.png">
+  <img src=".github/assets/logo-light.png" alt="LocalATS" width="260">
+</picture>
 
 ### See how your résumé matches the job, line by line.
 
 Private · Local · Instant
 
 <a href="https://app.localats.com/"><img src=".github/assets/open-app.png" alt="Open the app" height="48"></a>&nbsp;
-<a href="https://huggingface.co/cognical/localats-v1-32m-tech-en"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/view-model-dark.png"><img src=".github/assets/view-model-light.png" alt="See the browser model on Hugging Face" height="48"></picture></a>
+<a href="https://huggingface.co/cognical/localats-v2-24m-tech-en"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/view-model-dark.png"><img src=".github/assets/view-model-light.png" alt="See our model on Hugging Face" height="48"></picture></a>
 
 [![npm](https://img.shields.io/npm/v/@cognical/localats?label=npm&color=4248e2)](https://www.npmjs.com/package/@cognical/localats)
 [![PyPI](https://img.shields.io/pypi/v/localats?label=PyPI&color=4248e2)](https://pypi.org/project/localats/)
@@ -27,7 +29,7 @@ Private · Local · Instant
 
 LocalATS is a fully local résumé checker. Give it a résumé and a job description, and it goes through the job one requirement at a time, looking for the lines in the résumé that back it up.
 
-You get a score, the evidence behind it, and a short list of what's missing. The model is 46 MB and runs on an ordinary laptop, so there's no account, no API key and nothing to upload.
+You get a score, the evidence behind it, and a short list of what's missing. The complete model pack is under 40 MB and runs on an ordinary laptop, so there's no account, no API key and nothing to upload.
 
 ## How it works
 
@@ -49,15 +51,13 @@ Here the job asks for hybrid RAG experience. LocalATS found it on line 18, and a
 LocalATS doesn't borrow a general-purpose chatbot. It runs on our own custom model, developed by Cognical Labs exclusively for LocalATS, to do one thing well: read a résumé against a job and find the evidence.
 
 - **Focused.** It's built for résumés and job descriptions, starting with tech roles in English.
-- **Small.** 32 million parameters in a 46 MB file, light enough to run in a browser tab.
+- **Small.** 24 million parameters in a 37 MB file (under 40 MB with its tokenizer), light enough to run in a browser tab.
 - **Yours to run.** It works on your own device, with no GPU and no cloud service behind it.
 
-Hugging Face hosts the [32M browser model](https://huggingface.co/cognical/localats-v1-32m-tech-en) under Apache 2.0 and the [1B self-hosted server model](https://huggingface.co/cognical/localats-v1-1b-tech-en) under CC BY-NC 4.0, with separate commercial licensing for the 1B model. See the [benchmarks](https://localats.com/benchmarks/) for the results and tested configurations.
-
-The [model manifest](https://models.localats.com/localats-v1-32m-tech-en/model_manifest.json) identifies the released browser weights and tokenizer. The quick start below installs the model pack for local use.
+It's on Hugging Face, along with the rest of our work:
 
 <p>
-<a href="https://huggingface.co/cognical/localats-v1-32m-tech-en"><img src=".github/assets/meet-model.png" alt="Meet the browser model on Hugging Face" height="48"></a>&nbsp;
+<a href="https://huggingface.co/cognical/localats-v2-24m-tech-en"><img src=".github/assets/meet-model.png" alt="Meet the model on Hugging Face" height="48"></a>&nbsp;
 <a href="https://huggingface.co/cognical"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/cognical-labs-dark.png"><img src=".github/assets/cognical-labs-light.png" alt="More from Cognical Labs on Hugging Face" height="48"></picture></a>
 </p>
 
@@ -85,8 +85,8 @@ You'll need [Node.js](https://nodejs.org/) 22.13 or newer.
 ```sh
 npm install -g @cognical/localats-mcp
 
-# Download the model once (about 50 MB with its tokenizer)
-localats model install localats-v1-32m-tech-en
+# Download the model once (under 40 MB with its tokenizer)
+localats model install localats-v2-24m-tech-en
 
 # Check a résumé against a job
 localats audit resume.pdf job.txt --allow-dir .
@@ -141,10 +141,16 @@ npm install @cognical/localats onnxruntime-node@1.22.0
 ```ts
 import { readFile } from "node:fs/promises";
 import { createLocalATS } from "@cognical/localats";
+import { V2_PACK_CATALOG } from "@cognical/localats/catalog";
+import type { AvailablePack } from "@cognical/localats/catalog";
+
+const pack = V2_PACK_CATALOG.find(
+  (entry): entry is AvailablePack => entry.status === "available" && entry.id === "localats-v2-24m-tech-en",
+)!;
 
 const localats = await createLocalATS({
   runtime: "node",
-  model: { baseUrl: "https://models.localats.com/localats-v1-32m-tech-en" },
+  model: { baseUrl: `${pack.downloadBaseUrl}/${pack.id}`, manifest: pack.manifest },
 });
 
 const report = await localats.audit({
@@ -173,9 +179,18 @@ pip install "localats[onnx]"
 ```python
 from pathlib import Path
 from localats import LocalATS
+from localats.router import V2_PACK_CATALOG
 
-model = Path.home() / ".cache/localats/models/localats-v1-32m-tech-en/1.1.0"
-localats = LocalATS.from_onnx(model)
+pack = next(
+    entry for entry in V2_PACK_CATALOG
+    if entry["status"] == "available" and entry["id"] == "localats-v2-24m-tech-en"
+)
+model = Path.home() / ".cache/localats/models/localats-v2-24m-tech-en/2.0.0"
+localats = LocalATS.from_onnx(
+    model,
+    manifest=pack["manifest"],
+    tokenizer_bytes=pack["tokenizerBytes"],
+)
 
 report = localats.audit(
     resume=Path("resume.txt").read_text(encoding="utf-8"),
@@ -205,7 +220,7 @@ Your résumé is nobody's business but yours.
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/phone-dark.webp">
-  <img src=".github/assets/phone-light.webp" width="360" alt="The LocalATS match report and an open requirement on a phone, with 0 bytes uploaded shown below">
+  <img src=".github/assets/phone-light.webp" alt="The LocalATS match report and an open requirement on a phone, with 0 bytes uploaded shown below">
 </picture>
 </p>
 
@@ -244,8 +259,6 @@ npm run dev:browser
 | [`skills/localats`](skills/localats) | Agent skill |
 
 Found a bug or have an idea? [Open an issue](https://github.com/cognical-si/localats/issues). Please leave real résumés out of it.
-
-For questions or private feedback, email [hello@localats.com](mailto:hello@localats.com).
 
 ## License
 

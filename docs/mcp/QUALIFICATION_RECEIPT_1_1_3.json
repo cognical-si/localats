@@ -1,0 +1,444 @@
+{
+  "schemaVersion": "localats.qualification.packed.v1",
+  "sdkSourceCommit": "ac3d98cdd077804de53e007c6c26f4ec04c23b1d",
+  "environment": {
+    "platform": "darwin",
+    "osRelease": "27.0.0",
+    "arch": "arm64",
+    "node": "v25.1.0",
+    "headless": true
+  },
+  "artifacts": {
+    "node": {
+      "sdk": {
+        "filename": "cognical-localats-1.1.3.tgz",
+        "sha256": "eac1233e6b3497cae774c8b221cc7d435233a68bd533e8a5acc24c849310928c",
+        "bytes": 119771,
+        "files": 74,
+        "version": "1.1.3"
+      },
+      "mcp": {
+        "filename": "cognical-localats-mcp-1.1.3.tgz",
+        "sha256": "6d7176196777155c23380242fa5e8213f1b2c393a79ea1ee5f035fe362ce37c0",
+        "bytes": 32952,
+        "files": 37,
+        "version": "1.1.3"
+      },
+      "npm": "11.6.2",
+      "canvas": "absent",
+      "workspaceSymlinks": false,
+      "unpacked": {
+        "nodeModules": {
+          "bytes": 305493975,
+          "files": 4910
+        },
+        "onnxruntimeNode": {
+          "bytes": 247099557,
+          "files": 44
+        },
+        "pdfjsDist": {
+          "bytes": 37616588,
+          "files": 570
+        }
+      },
+      "installedDependencyVersions": {
+        "onnxruntime-node": "1.22.0",
+        "pdfjs-dist": "6.5.438"
+      }
+    },
+    "python": {
+      "wheel": {
+        "filename": "localats-1.1.3-py3-none-any.whl",
+        "bytes": 106249,
+        "sha256": "ddc96ae39afb4d4c73c7be0472dda9f5ca7f7b1feed54db252ab04968a680980"
+      },
+      "sdist": {
+        "filename": "localats-1.1.3.tar.gz",
+        "bytes": 100016,
+        "sha256": "30246572420b3d9dafd5e98c72a039cd6531e59ef351b0d5f6af51304eddacaa"
+      },
+      "version": "3.11.14",
+      "ort": "1.22.0",
+      "comparison": {
+        "version": "3.11.14",
+        "ort": "1.32.0"
+      },
+      "verifiedContents": [
+        "LICENSE",
+        "tech-skills.json",
+        "router-data.json",
+        "py.typed",
+        "localats-py entry point"
+      ]
+    }
+  },
+  "provisioning": {
+    "transport": "public HTTPS",
+    "publicHost": "https://models.localats.com",
+    "publicProbe": "performed",
+    "publicProbeHttpStatus": {
+      "model_manifest.json": 200,
+      "localats-v1-32m-tech-en.onnx": 200,
+      "tokenizer.json": 200
+    },
+    "publicInstallAttempted": true,
+    "publicInstallFailed": false,
+    "pack": {
+      "id": "localats-v1-32m-tech-en",
+      "version": "1.1.0",
+      "onnxSha256": "04752fe28e4cd5cc664b09fab98c4834db72491efd7054f29cd636ec1ef7a26c",
+      "tokenizerSha256": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+      "manifestSha256": "b20eed7077d54053d98fd3ea59001687ae6832a05efc204e238912035ffb210c",
+      "weights": "pinned release ONNX"
+    },
+    "install": true,
+    "installMilliseconds": 3684.02,
+    "publicProvisioningVerified": true,
+    "publicEndpointVerification": {
+      "hostname": "models.localats.com",
+      "bucket": "localats",
+      "jurisdiction": "eu",
+      "client": "Node fetch",
+      "assets": [
+        {
+          "name": "localats-v1-32m-tech-en.onnx",
+          "bytes": 46292122,
+          "sha256": "04752fe28e4cd5cc664b09fab98c4834db72491efd7054f29cd636ec1ef7a26c",
+          "public": {
+            "head": {
+              "status": 200,
+              "bytes": 46292122,
+              "allowOrigin": "https://app.localats.com",
+              "cacheControl": "public, max-age=31536000, immutable"
+            },
+            "get": {
+              "status": 200,
+              "bytes": 46292122,
+              "allowOrigin": "https://app.localats.com",
+              "cacheControl": "public, max-age=31536000, immutable"
+            }
+          }
+        },
+        {
+          "name": "tokenizer.json",
+          "bytes": 3583228,
+          "sha256": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+          "public": {
+            "head": {
+              "status": 200,
+              "bytes": 3583228,
+              "allowOrigin": "https://app.localats.com",
+              "cacheControl": "public, max-age=31536000, immutable"
+            },
+            "get": {
+              "status": 200,
+              "bytes": 3583228,
+              "allowOrigin": "https://app.localats.com",
+              "cacheControl": "public, max-age=31536000, immutable"
+            }
+          }
+        },
+        {
+          "name": "model_manifest.json",
+          "sha256": "f3f891b22a7192843defdd035e7eb6393f6a1b1fa9ea30d9a61ac1fba9633d45",
+          "bytes": 545,
+          "public": {
+            "head": {
+              "status": 200,
+              "bytes": 545,
+              "allowOrigin": "https://app.localats.com",
+              "cacheControl": "public, max-age=300"
+            },
+            "get": {
+              "status": 200,
+              "bytes": 545,
+              "allowOrigin": "https://app.localats.com",
+              "cacheControl": "public, max-age=14400"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "nodeCli": {
+    "help": true,
+    "managedOfflineStatus": true,
+    "customOfflineStatus": true,
+    "extractPdf": true,
+    "auditExit": 0,
+    "triage": true
+  },
+  "pythonCli": {
+    "help": true,
+    "customOfflineStatus": true,
+    "auditExit": 0
+  },
+  "mcp": {
+    "transport": "stdio",
+    "launch": "npx --no-install",
+    "jsonRpcOnly": true,
+    "allToolsSchemaValid": true,
+    "structuredContentMatchesText": true,
+    "errorSchemaValid": true,
+    "eofShutdown": true
+  },
+  "performance": {
+    "timing": "Preinstalled binary and local in-process monotonic timer. Audit latency includes IPC and parsing.",
+    "ortThreads": 4,
+    "handshakeMs": 129.55,
+    "handshakeUnder500Ms": true,
+    "handshakeRssKiB": {
+      "parent": 70144,
+      "parser": 0,
+      "inference": 0,
+      "total": 70144
+    },
+    "firstInference": {
+      "milliseconds": 493.52,
+      "peakKiB": {
+        "parent": 98352,
+        "parser": 83856,
+        "inference": 405456,
+        "total": 587664
+      },
+      "averageKiB": {
+        "parent": 98107,
+        "parser": 83848,
+        "inference": 200205,
+        "total": 382160
+      },
+      "samples": 6
+    },
+    "warmInferenceMs": [
+      21.02,
+      15.49,
+      14.97
+    ],
+    "batch100Pdf": {
+      "milliseconds": 1767.8,
+      "peakKiB": {
+        "parent": 120032,
+        "parser": 100048,
+        "inference": 459440,
+        "total": 679520
+      },
+      "averageKiB": {
+        "parent": 114172,
+        "parser": 94224,
+        "inference": 444428,
+        "total": 652824
+      },
+      "samples": 18,
+      "allScored": true,
+      "noCandidateErrors": true,
+      "comparable": true,
+      "input": "Generated minimal text PDF fixtures",
+      "rssSamplingIntervalMs": 50
+    }
+  },
+  "realParity": {
+    "sdk": "1.1.3",
+    "node": {
+      "ort": "1.22.0",
+      "provider": "cpu"
+    },
+    "python": {
+      "ort": "1.22.0",
+      "provider": "CPUExecutionProvider"
+    },
+    "sessionOptions": {
+      "intraOpNumThreads": 1,
+      "interOpNumThreads": 1,
+      "executionMode": "sequential",
+      "graphOptimizationLevel": "all",
+      "enableCpuMemArena": true,
+      "enableMemPattern": true
+    },
+    "executionProfile": "4096/4096/256",
+    "evaluationDate": "2026-12-18",
+    "policies": [
+      "strict",
+      "balanced"
+    ],
+    "normalization": "SDK canonical text normalization",
+    "weights": "pinned release ONNX",
+    "inputs": "Public synthetic window-boundary fixtures padded with the release tokenizer",
+    "tolerance": 0.0001,
+    "exactReportFields": true,
+    "alignedLogits": true,
+    "probabilitiesComparable": true,
+    "comparedReaderCalls": 15,
+    "pythonOnlyReaderCalls": 6,
+    "readerAlignment": "Match SHA-256 fingerprints of all four little-endian ORT input tensors, including shapes and dtypes. Python can run an extra BIO pass.",
+    "maxLogitDelta": 0,
+    "perHeadMaximumLogitDelta": {
+      "bio": 0,
+      "support": 0,
+      "evidence": 0
+    },
+    "maxProbabilityDelta": 6.938893903907228e-18,
+    "boundaries": [
+      {
+        "fixture": "capacity_minus_one",
+        "policy": "strict",
+        "nodeWindows": 1,
+        "pythonWindows": 1
+      },
+      {
+        "fixture": "capacity",
+        "policy": "strict",
+        "nodeWindows": 1,
+        "pythonWindows": 1
+      },
+      {
+        "fixture": "capacity_plus_one",
+        "policy": "strict",
+        "nodeWindows": 2,
+        "pythonWindows": 2
+      },
+      {
+        "fixture": "capacity_plus_one",
+        "policy": "balanced",
+        "nodeWindows": 2,
+        "pythonWindows": 2
+      },
+      {
+        "fixture": "jd_limit_1432",
+        "policy": "strict",
+        "nodeWindows": 2,
+        "pythonWindows": 2
+      },
+      {
+        "fixture": "jd_limit_1433",
+        "policy": "strict",
+        "nodeWindows": 2,
+        "pythonWindows": 2
+      },
+      {
+        "fixture": "jd_limit_1434",
+        "policy": "strict",
+        "nodeWindows": 2,
+        "pythonWindows": 2
+      }
+    ],
+    "mismatches": [],
+    "withinLogitTolerance": true,
+    "withinProbabilityTolerance": true,
+    "passes": true,
+    "observations": {
+      "matchedFourThreads": {
+        "sdk": "1.1.3",
+        "node": {
+          "ort": "1.22.0",
+          "provider": "cpu"
+        },
+        "python": {
+          "ort": "1.22.0",
+          "provider": "CPUExecutionProvider"
+        },
+        "sessionOptions": {
+          "intraOpNumThreads": 4,
+          "interOpNumThreads": 1,
+          "executionMode": "sequential",
+          "graphOptimizationLevel": "all",
+          "enableCpuMemArena": true,
+          "enableMemPattern": true
+        },
+        "executionProfile": "4096/4096/256",
+        "evaluationDate": "2026-12-18",
+        "policies": [
+          "strict",
+          "balanced"
+        ],
+        "normalization": "SDK canonical text normalization",
+        "weights": "pinned release ONNX",
+        "inputs": "Public synthetic window-boundary fixtures padded with the release tokenizer",
+        "tolerance": 0.0001,
+        "exactReportFields": true,
+        "alignedLogits": true,
+        "probabilitiesComparable": true,
+        "comparedReaderCalls": 15,
+        "pythonOnlyReaderCalls": 6,
+        "readerAlignment": "Match SHA-256 fingerprints of all four little-endian ORT input tensors, including shapes and dtypes. Python can run an extra BIO pass.",
+        "maxLogitDelta": 0.004689216613769531,
+        "perHeadMaximumLogitDelta": {
+          "bio": 0.004015445709228516,
+          "support": 0.0011773109436035156,
+          "evidence": 0.004689216613769531
+        },
+        "maxProbabilityDelta": 0.000019584705432035276,
+        "mismatches": [],
+        "withinLogitTolerance": false,
+        "withinProbabilityTolerance": true,
+        "logitsGating": false,
+        "note": "The Node arm64 ORT build reports -DCPUINFO_SUPPORTED. The prior thread sweep localized most of the CPU logit drift to Node when moving from one to four threads. The specific MLAS kernel was not isolated."
+      },
+      "crossVersion": {
+        "sdk": "1.1.3",
+        "node": {
+          "ort": "1.22.0",
+          "provider": "cpu"
+        },
+        "python": {
+          "ort": "1.32.0",
+          "provider": "CPUExecutionProvider"
+        },
+        "sessionOptions": {
+          "intraOpNumThreads": 1,
+          "interOpNumThreads": 1,
+          "executionMode": "sequential",
+          "graphOptimizationLevel": "all",
+          "enableCpuMemArena": true,
+          "enableMemPattern": true
+        },
+        "executionProfile": "4096/4096/256",
+        "evaluationDate": "2026-12-18",
+        "policies": [
+          "strict",
+          "balanced"
+        ],
+        "normalization": "SDK canonical text normalization",
+        "weights": "pinned release ONNX",
+        "inputs": "Public synthetic window-boundary fixtures padded with the release tokenizer",
+        "tolerance": 0.0001,
+        "exactReportFields": true,
+        "alignedLogits": true,
+        "probabilitiesComparable": true,
+        "comparedReaderCalls": 15,
+        "pythonOnlyReaderCalls": 6,
+        "readerAlignment": "Match SHA-256 fingerprints of all four little-endian ORT input tensors, including shapes and dtypes. Python can run an extra BIO pass.",
+        "maxLogitDelta": 0.01125103235244751,
+        "perHeadMaximumLogitDelta": {
+          "bio": 0.01125103235244751,
+          "support": 0.002644062042236328,
+          "evidence": 0.007575333118438721
+        },
+        "maxProbabilityDelta": 0.00013071900751387977,
+        "mismatches": [],
+        "withinLogitTolerance": false,
+        "withinProbabilityTolerance": false,
+        "logitsGating": false
+      }
+    }
+  },
+  "workspace": {
+    "built": true,
+    "vitest": {
+      "passed": 463,
+      "skipped": 0
+    },
+    "pythonUnittest": {
+      "ran": 330,
+      "skipped": 0
+    },
+    "verifiedGoldens": 9
+  },
+  "gates": {
+    "publicModelProvisioning": true,
+    "installedMcpHandshake": true,
+    "deterministicRealParity": true,
+    "pythonConformanceWithoutSkips": true
+  },
+  "blockingChecks": [],
+  "passes": true
+}

@@ -1,0 +1,738 @@
+{
+  "schemaVersion": "localats.conformance.v1",
+  "tokenizer": {
+    "model": {
+      "type": "BPE",
+      "vocab": {
+        "[CLS]": 1,
+        "[SEP]": 2,
+        "[UNK]": 3
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "evidence_null_slot_non_renormalized",
+      "op": "evidence",
+      "text": "Built Python systems\nMongoDB\nKubernetes",
+      "lineLogits": [
+        -2,
+        7,
+        5
+      ],
+      "nullLogit": 7.0,
+      "skills": [
+        "db:mongodb",
+        "devops:kubernetes"
+      ],
+      "expected": [
+        {
+          "quote": "MongoDB",
+          "charStart": 21,
+          "charEnd": 28,
+          "lineNumber": 2,
+          "attentionMass": 0.675940281617,
+          "source": "neural"
+        },
+        {
+          "quote": "Kubernetes",
+          "charStart": 29,
+          "charEnd": 39,
+          "lineNumber": 3,
+          "attentionMass": 0.130683670662,
+          "source": "neural"
+        }
+      ]
+    },
+    {
+      "id": "evidence_null_slot_dominant_suppressed",
+      "op": "evidence",
+      "text": "Built Python systems\nMongoDB\nKubernetes",
+      "lineLogits": [
+        -2,
+        7,
+        5
+      ],
+      "nullLogit": 100.0,
+      "skills": [
+        "db:mongodb",
+        "devops:kubernetes"
+      ],
+      "expected": []
+    },
+    {
+      "id": "merge_null_dominant_supported_guard",
+      "op": "merge",
+      "predictions": [
+        {
+          "logits": [
+            8,
+            0,
+            0,
+            0
+          ],
+          "evidence": [],
+          "nullEvidenceProbability": 0.9
+        }
+      ],
+      "expected": {
+        "label": "not_evidenced",
+        "probabilities": {
+          "supported": 0.998994623915,
+          "partial": 0.000335125362,
+          "not_evidenced": 0.000335125362,
+          "contradicted": 0.000335125362
+        },
+        "entropy": 0.006527394724,
+        "confidence": "high",
+        "evidenceSpans": []
+      }
+    },
+    {
+      "id": "merge_null_dominant_grounded_supported",
+      "op": "merge",
+      "predictions": [
+        {
+          "logits": [
+            8,
+            0,
+            0,
+            0
+          ],
+          "nullEvidenceProbability": 0.9,
+          "evidence": [
+            {
+              "quote": "Built Python",
+              "charStart": 0,
+              "charEnd": 12,
+              "lineNumber": 1,
+              "attentionMass": 0.4,
+              "source": "neural"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "label": "supported",
+        "probabilities": {
+          "supported": 0.998994623915,
+          "partial": 0.000335125362,
+          "not_evidenced": 0.000335125362,
+          "contradicted": 0.000335125362
+        },
+        "entropy": 0.006527394724,
+        "confidence": "high",
+        "evidenceSpans": [
+          {
+            "quote": "Built Python",
+            "charStart": 0,
+            "charEnd": 12,
+            "lineNumber": 1,
+            "attentionMass": 0.4,
+            "source": "neural"
+          }
+        ]
+      }
+    },
+    {
+      "id": "audit_r_n_plus_1_null_dominant_suppresses_citations",
+      "op": "audit",
+      "resume": "Built Python services.",
+      "job": "Requirements:\n- Experience with Python",
+      "reader": {
+        "supportLogits": [
+          8,
+          0,
+          0,
+          0
+        ],
+        "evidenceNullMode": "n_plus_one",
+        "nullLogit": 100.0
+      },
+      "expected": {
+        "schemaVersion": "localats.audit.v1",
+        "model": {
+          "id": "localats-v1-fixture",
+          "version": "1.0.0",
+          "backend": "mock",
+          "runtime": "test",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "evaluationDate": "2026-12-18",
+        "documentDiagnostics": {
+          "resumeWords": 3,
+          "resumeTokens": 22,
+          "jdTokens": 38,
+          "windowCount": 1,
+          "warnings": [],
+          "scoredRequirements": 1,
+          "omittedRequirements": 0,
+          "omittedMandatoryCount": 0,
+          "coverageComplete": true
+        },
+        "timeline": {
+          "careerYears": 0.0,
+          "internshipYears": 0.0,
+          "confidence": "partial",
+          "intervals": [],
+          "excludedIntervals": [],
+          "diagnostics": []
+        },
+        "copyAudit": {
+          "copiedRatio": 0.0,
+          "copiedSpans": [],
+          "flaggedRequirementIds": []
+        },
+        "score": {
+          "matchScore": 0,
+          "verdict": "Not Strong Match",
+          "earnedPoints": 0.0,
+          "maxPoints": 2,
+          "requiredSupported": 0,
+          "requiredTotal": 1,
+          "preferredSupported": 0,
+          "preferredTotal": 0,
+          "mandatoryGaps": [
+            {
+              "reqId": "r1",
+              "label": "not_evidenced",
+              "reason": "required_gap"
+            }
+          ]
+        },
+        "findings": [
+          {
+            "reqId": "r1",
+            "text": "Experience with Python",
+            "necessity": "required",
+            "label": "not_evidenced",
+            "probabilities": {
+              "supported": 0.998994623915,
+              "partial": 0.000335125362,
+              "not_evidenced": 0.000335125362,
+              "contradicted": 0.000335125362
+            },
+            "confidence": "high",
+            "entropy": 0.006527394724,
+            "evidenceSpans": [],
+            "subSkills": [
+              {
+                "id": "lang:python",
+                "label": "Python",
+                "presentInWork": true,
+                "presentInSkillsOnly": false
+              }
+            ],
+            "trace": {
+              "neuralLabel": "not_evidenced",
+              "rulesApplied": [],
+              "finalLabel": "not_evidenced"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "audit_aux_null_probability_suppresses_citations",
+      "op": "audit",
+      "resume": "Built Python services.",
+      "job": "Requirements:\n- Experience with Python",
+      "reader": {
+        "supportLogits": [
+          8,
+          0,
+          0,
+          0
+        ],
+        "evidenceNullMode": "aux_probability",
+        "nullProbability": 0.99
+      },
+      "expected": {
+        "schemaVersion": "localats.audit.v1",
+        "model": {
+          "id": "localats-v1-fixture",
+          "version": "1.0.0",
+          "backend": "mock",
+          "runtime": "test",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "evaluationDate": "2026-12-18",
+        "documentDiagnostics": {
+          "resumeWords": 3,
+          "resumeTokens": 22,
+          "jdTokens": 38,
+          "windowCount": 1,
+          "warnings": [],
+          "scoredRequirements": 1,
+          "omittedRequirements": 0,
+          "omittedMandatoryCount": 0,
+          "coverageComplete": true
+        },
+        "timeline": {
+          "careerYears": 0.0,
+          "internshipYears": 0.0,
+          "confidence": "partial",
+          "intervals": [],
+          "excludedIntervals": [],
+          "diagnostics": []
+        },
+        "copyAudit": {
+          "copiedRatio": 0.0,
+          "copiedSpans": [],
+          "flaggedRequirementIds": []
+        },
+        "score": {
+          "matchScore": 0,
+          "verdict": "Not Strong Match",
+          "earnedPoints": 0.0,
+          "maxPoints": 2,
+          "requiredSupported": 0,
+          "requiredTotal": 1,
+          "preferredSupported": 0,
+          "preferredTotal": 0,
+          "mandatoryGaps": [
+            {
+              "reqId": "r1",
+              "label": "not_evidenced",
+              "reason": "required_gap"
+            }
+          ]
+        },
+        "findings": [
+          {
+            "reqId": "r1",
+            "text": "Experience with Python",
+            "necessity": "required",
+            "label": "not_evidenced",
+            "probabilities": {
+              "supported": 0.998994623915,
+              "partial": 0.000335125362,
+              "not_evidenced": 0.000335125362,
+              "contradicted": 0.000335125362
+            },
+            "confidence": "high",
+            "entropy": 0.006527394724,
+            "evidenceSpans": [],
+            "subSkills": [
+              {
+                "id": "lang:python",
+                "label": "Python",
+                "presentInWork": true,
+                "presentInSkillsOnly": false
+              }
+            ],
+            "trace": {
+              "neuralLabel": "not_evidenced",
+              "rulesApplied": [],
+              "finalLabel": "not_evidenced"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "audit_aux_null_logit_suppresses_citations",
+      "op": "audit",
+      "resume": "Built Python services.",
+      "job": "Requirements:\n- Experience with Python",
+      "reader": {
+        "supportLogits": [
+          8,
+          0,
+          0,
+          0
+        ],
+        "evidenceNullMode": "aux_logit",
+        "nullLogit": 100.0
+      },
+      "expected": {
+        "schemaVersion": "localats.audit.v1",
+        "model": {
+          "id": "localats-v1-fixture",
+          "version": "1.0.0",
+          "backend": "mock",
+          "runtime": "test",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "evaluationDate": "2026-12-18",
+        "documentDiagnostics": {
+          "resumeWords": 3,
+          "resumeTokens": 22,
+          "jdTokens": 38,
+          "windowCount": 1,
+          "warnings": [],
+          "scoredRequirements": 1,
+          "omittedRequirements": 0,
+          "omittedMandatoryCount": 0,
+          "coverageComplete": true
+        },
+        "timeline": {
+          "careerYears": 0.0,
+          "internshipYears": 0.0,
+          "confidence": "partial",
+          "intervals": [],
+          "excludedIntervals": [],
+          "diagnostics": []
+        },
+        "copyAudit": {
+          "copiedRatio": 0.0,
+          "copiedSpans": [],
+          "flaggedRequirementIds": []
+        },
+        "score": {
+          "matchScore": 0,
+          "verdict": "Not Strong Match",
+          "earnedPoints": 0.0,
+          "maxPoints": 2,
+          "requiredSupported": 0,
+          "requiredTotal": 1,
+          "preferredSupported": 0,
+          "preferredTotal": 0,
+          "mandatoryGaps": [
+            {
+              "reqId": "r1",
+              "label": "not_evidenced",
+              "reason": "required_gap"
+            }
+          ]
+        },
+        "findings": [
+          {
+            "reqId": "r1",
+            "text": "Experience with Python",
+            "necessity": "required",
+            "label": "not_evidenced",
+            "probabilities": {
+              "supported": 0.998994623915,
+              "partial": 0.000335125362,
+              "not_evidenced": 0.000335125362,
+              "contradicted": 0.000335125362
+            },
+            "confidence": "high",
+            "entropy": 0.006527394724,
+            "evidenceSpans": [],
+            "subSkills": [
+              {
+                "id": "lang:python",
+                "label": "Python",
+                "presentInWork": true,
+                "presentInSkillsOnly": false
+              }
+            ],
+            "trace": {
+              "neuralLabel": "not_evidenced",
+              "rulesApplied": [],
+              "finalLabel": "not_evidenced"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "audit_single_window_production_rescue",
+      "op": "audit",
+      "resume": "Engineer\nExperience:\n- Deployed Python services in production serving 200k daily users.",
+      "job": "Requirements\n- Production experience with Python.",
+      "reader": {
+        "supportLogits": [
+          0,
+          8,
+          0,
+          0
+        ]
+      },
+      "expected": {
+        "schemaVersion": "localats.audit.v1",
+        "model": {
+          "id": "localats-v1-fixture",
+          "version": "1.0.0",
+          "backend": "mock",
+          "runtime": "test",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "evaluationDate": "2026-12-18",
+        "documentDiagnostics": {
+          "resumeWords": 11,
+          "resumeTokens": 87,
+          "jdTokens": 49,
+          "windowCount": 1,
+          "warnings": [],
+          "scoredRequirements": 1,
+          "omittedRequirements": 0,
+          "omittedMandatoryCount": 0,
+          "coverageComplete": true
+        },
+        "timeline": {
+          "careerYears": 0.0,
+          "internshipYears": 0.0,
+          "confidence": "partial",
+          "intervals": [],
+          "excludedIntervals": [],
+          "diagnostics": []
+        },
+        "copyAudit": {
+          "copiedRatio": 0.0,
+          "copiedSpans": [],
+          "flaggedRequirementIds": []
+        },
+        "score": {
+          "matchScore": 100,
+          "verdict": "Strong Match",
+          "earnedPoints": 2.0,
+          "maxPoints": 2,
+          "requiredSupported": 1,
+          "requiredTotal": 1,
+          "preferredSupported": 0,
+          "preferredTotal": 0,
+          "mandatoryGaps": []
+        },
+        "findings": [
+          {
+            "reqId": "r1",
+            "text": "Production experience with Python.",
+            "necessity": "required",
+            "label": "supported",
+            "probabilities": {
+              "supported": 0.000335125362,
+              "partial": 0.998994623915,
+              "not_evidenced": 0.000335125362,
+              "contradicted": 0.000335125362
+            },
+            "confidence": "high",
+            "entropy": 0.006527394724,
+            "evidenceSpans": [
+              {
+                "quote": "- Deployed Python services in production serving 200k daily users.",
+                "charStart": 21,
+                "charEnd": 87,
+                "lineNumber": 3,
+                "attentionMass": 0.758620689655,
+                "source": "neural"
+              }
+            ],
+            "subSkills": [
+              {
+                "id": "lang:python",
+                "label": "Python",
+                "presentInWork": true,
+                "presentInSkillsOnly": false
+              }
+            ],
+            "trace": {
+              "neuralLabel": "partial",
+              "rulesApplied": [
+                "production_scope_rescue"
+              ],
+              "finalLabel": "supported"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "audit_single_window_non_production_partial_unrescued",
+      "op": "audit",
+      "resume": "Engineer\nExperience:\n- Built Python services for internal testing.",
+      "job": "Requirements\n- Production experience with Python.",
+      "reader": {
+        "supportLogits": [
+          0,
+          8,
+          0,
+          0
+        ]
+      },
+      "expected": {
+        "schemaVersion": "localats.audit.v1",
+        "model": {
+          "id": "localats-v1-fixture",
+          "version": "1.0.0",
+          "backend": "mock",
+          "runtime": "test",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "evaluationDate": "2026-12-18",
+        "documentDiagnostics": {
+          "resumeWords": 8,
+          "resumeTokens": 66,
+          "jdTokens": 49,
+          "windowCount": 1,
+          "warnings": [],
+          "scoredRequirements": 1,
+          "omittedRequirements": 0,
+          "omittedMandatoryCount": 0,
+          "coverageComplete": true
+        },
+        "timeline": {
+          "careerYears": 0.0,
+          "internshipYears": 0.0,
+          "confidence": "partial",
+          "intervals": [],
+          "excludedIntervals": [],
+          "diagnostics": []
+        },
+        "copyAudit": {
+          "copiedRatio": 0.0,
+          "copiedSpans": [],
+          "flaggedRequirementIds": []
+        },
+        "score": {
+          "matchScore": 50,
+          "verdict": "Not Strong Match",
+          "earnedPoints": 1.0,
+          "maxPoints": 2,
+          "requiredSupported": 0,
+          "requiredTotal": 1,
+          "preferredSupported": 0,
+          "preferredTotal": 0,
+          "mandatoryGaps": [
+            {
+              "reqId": "r1",
+              "label": "partial",
+              "reason": "required_gap"
+            }
+          ]
+        },
+        "findings": [
+          {
+            "reqId": "r1",
+            "text": "Production experience with Python.",
+            "necessity": "required",
+            "label": "partial",
+            "probabilities": {
+              "supported": 0.000335125362,
+              "partial": 0.998994623915,
+              "not_evidenced": 0.000335125362,
+              "contradicted": 0.000335125362
+            },
+            "confidence": "high",
+            "entropy": 0.006527394724,
+            "evidenceSpans": [
+              {
+                "quote": "- Built Python services for internal testing.",
+                "charStart": 21,
+                "charEnd": 66,
+                "lineNumber": 3,
+                "attentionMass": 0.681818181818,
+                "source": "neural"
+              }
+            ],
+            "subSkills": [
+              {
+                "id": "lang:python",
+                "label": "Python",
+                "presentInWork": true,
+                "presentInSkillsOnly": false
+              }
+            ],
+            "trace": {
+              "neuralLabel": "partial",
+              "rulesApplied": [],
+              "finalLabel": "partial"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "audit_r_n_plus_1_null_dominant_suppresses_denial_citations",
+      "op": "audit",
+      "resume": "Experience:\n- No Python experience.",
+      "job": "Requirements:\n- Production experience with Python.",
+      "reader": {
+        "supportLogits": [
+          8,
+          0,
+          0,
+          0
+        ],
+        "evidenceNullMode": "n_plus_one",
+        "nullLogit": 100.0
+      },
+      "expected": {
+        "schemaVersion": "localats.audit.v1",
+        "model": {
+          "id": "localats-v1-fixture",
+          "version": "1.0.0",
+          "backend": "mock",
+          "runtime": "test",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "evaluationDate": "2026-12-18",
+        "documentDiagnostics": {
+          "resumeWords": 4,
+          "resumeTokens": 35,
+          "jdTokens": 50,
+          "windowCount": 1,
+          "warnings": [],
+          "scoredRequirements": 1,
+          "omittedRequirements": 0,
+          "omittedMandatoryCount": 0,
+          "coverageComplete": true
+        },
+        "timeline": {
+          "careerYears": 0.0,
+          "internshipYears": 0.0,
+          "confidence": "partial",
+          "intervals": [],
+          "excludedIntervals": [],
+          "diagnostics": []
+        },
+        "copyAudit": {
+          "copiedRatio": 0.0,
+          "copiedSpans": [],
+          "flaggedRequirementIds": []
+        },
+        "score": {
+          "matchScore": 0,
+          "verdict": "Not Strong Match",
+          "earnedPoints": 0.0,
+          "maxPoints": 2,
+          "requiredSupported": 0,
+          "requiredTotal": 1,
+          "preferredSupported": 0,
+          "preferredTotal": 0,
+          "mandatoryGaps": [
+            {
+              "reqId": "r1",
+              "label": "contradicted",
+              "reason": "required_gap"
+            }
+          ]
+        },
+        "findings": [
+          {
+            "reqId": "r1",
+            "text": "Production experience with Python.",
+            "necessity": "required",
+            "label": "contradicted",
+            "probabilities": {
+              "supported": 0.998994623915,
+              "partial": 0.000335125362,
+              "not_evidenced": 0.000335125362,
+              "contradicted": 0.000335125362
+            },
+            "confidence": "high",
+            "entropy": 0.006527394724,
+            "evidenceSpans": [],
+            "subSkills": [
+              {
+                "id": "lang:python",
+                "label": "Python",
+                "presentInWork": false,
+                "presentInSkillsOnly": false
+              }
+            ],
+            "trace": {
+              "neuralLabel": "not_evidenced",
+              "rulesApplied": [
+                "explicit_skill_denial"
+              ],
+              "finalLabel": "contradicted"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

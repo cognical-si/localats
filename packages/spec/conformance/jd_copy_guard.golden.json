@@ -698,6 +698,39 @@
           "subSkills": []
         }
       ]
+    },
+    {
+      "id": "cap_pure_copy_collapses_to_not_evidenced",
+      "op": "copy_independence",
+      "job": "Requirements\n- build reliable distributed systems across multiple cloud regions",
+      "resume": "Profile\nbuild reliable distributed systems across multiple cloud regions",
+      "evidence": [
+        "build reliable distributed systems across multiple cloud regions"
+      ],
+      "expected": [
+        {
+          "reqId": "r1",
+          "label": "not_evidenced",
+          "rule": "jd_copy_no_independent_evidence"
+        }
+      ]
+    },
+    {
+      "id": "cap_independent_work_stays_partial",
+      "op": "copy_independence",
+      "job": "Requirements\n- build reliable distributed systems across multiple cloud regions",
+      "resume": "build reliable distributed systems across multiple cloud regions\nDesigned a production failover drill.",
+      "evidence": [
+        "build reliable distributed systems across multiple cloud regions",
+        "Designed a production failover drill."
+      ],
+      "expected": [
+        {
+          "reqId": "r1",
+          "label": "partial",
+          "rule": "jd_copy_cap"
+        }
+      ]
     }
   ]
 }

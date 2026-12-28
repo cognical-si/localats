@@ -10,7 +10,7 @@ Under Section 6 of the Apache License 2.0, the license does not grant permission
 
 ## What you may do freely
 
-- Audit, modify, self-host, or build commercial products on top of the Apache-2.0 source code, SDKs, MCP server, CLI, and 32M browser model.
+- Audit, modify, self-host, or build commercial products on top of the Apache-2.0 source code, SDKs, MCP server, CLI, and open 24M browser model (`localats-v2-24m-tech-en`, as well as archived Apache-2.0 browser releases).
 - State factually that your project uses or is built on LocalATS (for example, "Powered by LocalATS" or "Compatible with LocalATS"), as long as you do not imply official endorsement by Cognical Labs.
 
 ## What requires permission

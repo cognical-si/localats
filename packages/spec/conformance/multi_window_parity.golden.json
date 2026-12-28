@@ -100,6 +100,190 @@
       "expected": [
         {
           "status": "available",
+          "id": "localats-v2-24m-tech-en",
+          "version": "2.0.0",
+          "languages": [
+            "en"
+          ],
+          "segments": [
+            "tech"
+          ],
+          "tier": "browser-24m",
+          "priority": 200,
+          "manifest": {
+            "schemaVersion": "localats.model.v1",
+            "id": "localats-v2-24m-tech-en",
+            "version": "2.0.0",
+            "filename": "localats-v2-24m-tech-en.onnx",
+            "bytes": 37070972,
+            "sha256": "bc3d8901b4781939fa313f53d8873d8d158fccb406b556d4159308ace7e92ca8",
+            "tokenizerSha256": "f64652c0d4292921662f8a34068ed38c9db4a8e78daae667eaff88a30494ef8b",
+            "maxTokens": 7999,
+            "windowMaxTokens": 4096,
+            "windowOverlapTokens": 256,
+            "calibration": {
+              "temperature": 1.0,
+              "classBias": [
+                -0.75,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "jdOnlyBio": true,
+            "includeNullSlot": true
+          },
+          "tokenizerBytes": 1571945,
+          "executionProfile": {
+            "id": "localats-v2-4096-strict",
+            "maxTokens": 4096,
+            "windowMaxTokens": 4096,
+            "windowOverlapTokens": 256,
+            "policy": "strict"
+          },
+          "capabilities": {
+            "runtimes": [
+              "browser-wasm",
+              "node-cpu",
+              "python-onnx"
+            ],
+            "languagePairs": [
+              {
+                "job": "en",
+                "resume": "en"
+              }
+            ],
+            "pipeline": {
+              "pipelineId": "tech-en-v2",
+              "rulesetVersion": "2.0.0"
+            }
+          },
+          "downloadBaseUrl": "https://models.localats.com"
+        },
+        {
+          "status": "available",
+          "id": "localats-v2-68m-tech-en",
+          "version": "2.0.0",
+          "languages": [
+            "en"
+          ],
+          "segments": [
+            "tech"
+          ],
+          "tier": "pro-68m",
+          "priority": 180,
+          "manifest": {
+            "schemaVersion": "localats.model.v1",
+            "id": "localats-v2-68m-tech-en",
+            "version": "2.0.0",
+            "filename": "localats-v2-68m-tech-en.onnx",
+            "bytes": 113974595,
+            "sha256": "b66775d2a15ad4430eb5120c177af74755f5350cb27a695f2f538e44a89d64b8",
+            "tokenizerSha256": "f64652c0d4292921662f8a34068ed38c9db4a8e78daae667eaff88a30494ef8b",
+            "maxTokens": 7999,
+            "windowMaxTokens": 4096,
+            "windowOverlapTokens": 256,
+            "calibration": {
+              "temperature": 1.0,
+              "classBias": [
+                -0.75,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            "jdOnlyBio": true,
+            "includeNullSlot": true
+          },
+          "tokenizerBytes": 1571945,
+          "executionProfile": {
+            "id": "localats-v2-4096-strict",
+            "maxTokens": 4096,
+            "windowMaxTokens": 4096,
+            "windowOverlapTokens": 256,
+            "policy": "strict"
+          },
+          "capabilities": {
+            "runtimes": [
+              "node-cpu",
+              "python-onnx"
+            ],
+            "languagePairs": [
+              {
+                "job": "en",
+                "resume": "en"
+              }
+            ],
+            "pipeline": {
+              "pipelineId": "tech-en-v2",
+              "rulesetVersion": "2.0.0"
+            }
+          }
+        },
+        {
+          "status": "available",
+          "id": "localats-v2-1b-tech-en",
+          "version": "2.0.0",
+          "languages": [
+            "en"
+          ],
+          "segments": [
+            "tech"
+          ],
+          "tier": "server-1b",
+          "priority": 210,
+          "manifest": {
+            "schemaVersion": "localats.model.v1",
+            "id": "localats-v2-1b-tech-en",
+            "version": "2.0.0",
+            "filename": "localats-v2-1b-tech-en.safetensors",
+            "bytes": 2072663368,
+            "sha256": "a70617c6beffd0874da8a5a7a47af0e8c75d9786125755295714f8749ea61ba7",
+            "tokenizerSha256": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+            "maxTokens": 7999,
+            "windowMaxTokens": 4096,
+            "windowOverlapTokens": 256,
+            "calibration": {
+              "temperature": 1.0,
+              "classBias": [
+                -0.05,
+                0.0,
+                0.05,
+                0.0
+              ]
+            },
+            "jdOnlyBio": true,
+            "includeNullSlot": true,
+            "supportHeadType": "factored"
+          },
+          "tokenizerBytes": 3583228,
+          "configSha256": "f407a00298188ba3ca4ba86cc31fd20d8264197930a6266d7ef948b88b793b6f",
+          "configBytes": 2290,
+          "executionProfile": {
+            "id": "localats-v2-7999-strict",
+            "maxTokens": 7999,
+            "windowMaxTokens": 4096,
+            "windowOverlapTokens": 256,
+            "policy": "strict"
+          },
+          "capabilities": {
+            "runtimes": [
+              "python-torch"
+            ],
+            "languagePairs": [
+              {
+                "job": "en",
+                "resume": "en"
+              }
+            ],
+            "pipeline": {
+              "pipelineId": "tech-en-v2",
+              "rulesetVersion": "2.0.0"
+            }
+          }
+        },
+        {
+          "status": "available",
           "id": "localats-v1-32m-tech-en",
           "version": "1.1.0",
           "languages": [
@@ -266,7 +450,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -329,7 +513,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -358,7 +544,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -532,7 +718,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -629,7 +817,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -665,7 +855,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -692,7 +884,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -745,7 +937,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -783,7 +977,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -852,7 +1048,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -899,7 +1095,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -954,7 +1150,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -983,7 +1181,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -1039,7 +1237,9 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -1101,7 +1301,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -1156,7 +1356,10 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-1b-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -1184,7 +1387,7 @@
         },
         "result": {
           "ok": true,
-          "modelId": "localats-v1-32m-tech-en",
+          "modelId": "localats-v2-24m-tech-en",
           "routing": {
             "routerVersion": "1.0.0",
             "jobLanguage": {
@@ -1239,7 +1442,10 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-1b-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }
@@ -3070,7 +3276,10 @@
               "tech"
             ],
             "availableModels": [
-              "localats-v1-32m-tech-en"
+              "localats-v1-32m-tech-en",
+              "localats-v2-1b-tech-en",
+              "localats-v2-24m-tech-en",
+              "localats-v2-68m-tech-en"
             ]
           }
         }

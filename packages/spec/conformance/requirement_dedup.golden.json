@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "localats.conformance.v1",
+  "cases": [
+    {
+      "id": "drops_nested_fragment_keeps_maximal_span",
+      "op": "drop_contained",
+      "requirements": [
+        {"reqId": "r1", "quote": "Experience with Python and Redis", "charStart": 0, "charEnd": 32, "necessity": "required", "subSkills": []},
+        {"reqId": "r2", "quote": "Redis", "charStart": 27, "charEnd": 32, "necessity": "required", "subSkills": []},
+        {"reqId": "r3", "quote": "Kubernetes", "charStart": 40, "charEnd": 50, "necessity": "required", "subSkills": []}
+      ],
+      "expected": ["r1", "r3"]
+    },
+    {
+      "id": "keeps_disjoint_requirements",
+      "op": "drop_contained",
+      "requirements": [
+        {"reqId": "r1", "quote": "Python", "charStart": 0, "charEnd": 6, "necessity": "required", "subSkills": []},
+        {"reqId": "r2", "quote": "Redis", "charStart": 10, "charEnd": 15, "necessity": "required", "subSkills": []}
+      ],
+      "expected": ["r1", "r2"]
+    },
+    {
+      "id": "keeps_equal_span_distinct_text",
+      "op": "drop_contained",
+      "requirements": [
+        {"reqId": "r1", "quote": "Python", "charStart": 0, "charEnd": 6, "necessity": "required", "subSkills": []},
+        {"reqId": "r2", "quote": "python", "charStart": 0, "charEnd": 6, "necessity": "preferred", "subSkills": []}
+      ],
+      "expected": ["r1", "r2"]
+    }
+  ]
+}

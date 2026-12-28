@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "localats.conformance.v1",
+  "cases": [
+    {
+      "id": "child_implies_parent_java_via_spring_boot",
+      "op": "implied_rescue",
+      "text": "Experience with Java",
+      "resume": "Built Spring Boot services",
+      "expected": [
+        {
+          "quote": "Built Spring Boot services",
+          "charStart": 0,
+          "charEnd": 26,
+          "lineNumber": 1,
+          "attentionMass": 0,
+          "source": "neural"
+        }
+      ]
+    },
+    {
+      "id": "child_implies_parent_python_via_django",
+      "op": "implied_rescue",
+      "text": "Proficiency in Python",
+      "resume": "Built Django services",
+      "expected": [
+        {
+          "quote": "Built Django services",
+          "charStart": 0,
+          "charEnd": 21,
+          "lineNumber": 1,
+          "attentionMass": 0,
+          "source": "neural"
+        }
+      ]
+    },
+    {
+      "id": "reverse_parent_to_child_not_rescued",
+      "op": "implied_rescue",
+      "text": "Experience with React Native",
+      "resume": "Built React apps",
+      "expected": []
+    },
+    {
+      "id": "sibling_confusable_tech_not_rescued",
+      "op": "implied_rescue",
+      "text": "Experience with JavaScript",
+      "resume": "Built Java services",
+      "expected": []
+    },
+    {
+      "id": "skills_list_only_child_not_rescued",
+      "op": "implied_rescue",
+      "text": "Experience with Java",
+      "resume": "Skills: Spring Boot, Docker",
+      "expected": []
+    },
+    {
+      "id": "aspirational_child_not_rescued",
+      "op": "implied_rescue",
+      "text": "Experience with Java",
+      "resume": "Currently learning Spring Boot",
+      "expected": []
+    },
+    {
+      "id": "denied_child_not_rescued",
+      "op": "implied_rescue",
+      "text": "Experience with Java",
+      "resume": "Never used Spring Boot",
+      "expected": []
+    },
+    {
+      "id": "missing_second_and_clause_not_rescued",
+      "op": "implied_rescue",
+      "text": "Experience with Java and Kubernetes",
+      "resume": "Built Spring Boot services",
+      "expected": []
+    },
+    {
+      "id": "insufficient_tenure_not_rescued",
+      "op": "implied_rescue",
+      "text": "5+ years of Java",
+      "resume": "Built Spring Boot services",
+      "expected": []
+    },
+    {
+      "id": "complex_domain_requirement_not_rescued",
+      "op": "implied_rescue",
+      "text": "Published research in AI safety and alignment at NeurIPS",
+      "resume": "Built PyTorch inference pipelines in production",
+      "expected": []
+    }
+  ]
+}
