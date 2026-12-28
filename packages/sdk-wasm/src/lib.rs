@@ -316,8 +316,11 @@ pub fn decode_bio_json(
     bio_flat: &[f64],
     seq_len: usize,
 ) -> Result<String, JsValue> {
-    if bio_flat.len() != seq_len * 5 {
+    if seq_len.checked_mul(5) != Some(bio_flat.len()) {
         return Err(js_err("BIO logits flat buffer length must equal seq_len * 5"));
+    }
+    if !bio_flat.iter().all(|v| v.is_finite()) {
+        return Err(js_err("BIO logits must be finite"));
     }
     let map = OffsetMap::new(job);
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(js_err)?;

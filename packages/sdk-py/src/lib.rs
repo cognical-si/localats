@@ -1,8 +1,9 @@
 //! PyO3 (`abi3-py310`) native bindings exposing the canonical `localats` deterministic core to Python.
 //!
-//! Standalone rule/structure/tokenization functions use Python Unicode code-point (`char`) offsets.
-//! Full audit reports returned by [`PyAuditSession`] carry UTF-16 wire offsets projected inside
-//! `localats::pipeline`, matching the LocalATS v2 wire contract.
+//! Standalone rule, structure, and tokenization helpers use Python Unicode code-point (`char`) offsets.
+//! Wire-format audit reports returned by [`PyAuditSession`] and [`audit_preview_json`] carry UTF-16
+//! `charStart`/`charEnd` offsets projected inside `localats::pipeline`, matching the LocalATS v2
+//! cross-SDK wire contract.
 
 use localats::error::LocalAtsError;
 use localats::guardrails::copy_guard::{
