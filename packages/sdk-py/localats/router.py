@@ -1,4 +1,4 @@
-"""Pure routing for qualified LocalATS v1 packs."""
+"""Pure routing for qualified LocalATS v2 and legacy v1 packs."""
 
 from copy import deepcopy
 import json
@@ -15,8 +15,79 @@ LOCALATS_V1_EXECUTION_PROFILE = MappingProxyType({
     "id": "localats-v1-4096-strict", "maxTokens": 4096, "windowMaxTokens": 4096,
     "windowOverlapTokens": 256, "policy": "strict",
 })
-SUPPORTED_PIPELINES = ("tech-en-v1",)
-_DEFAULT_PACK_CATALOG = (
+LOCALATS_V2_EXECUTION_PROFILE = MappingProxyType({
+    "id": "localats-v2-4096-strict", "maxTokens": 4096, "windowMaxTokens": 4096,
+    "windowOverlapTokens": 256, "policy": "strict",
+})
+LOCALATS_V2_SERVER_EXECUTION_PROFILE = MappingProxyType({
+    "id": "localats-v2-7999-strict", "maxTokens": 7999, "windowMaxTokens": 4096,
+    "windowOverlapTokens": 256, "policy": "strict",
+})
+SUPPORTED_PIPELINES = ("tech-en-v1", "tech-en-v2")
+_V2_PACK_CATALOG = (
+    {
+        "status": "available", "id": "localats-v2-24m-tech-en", "version": "2.0.0",
+        "languages": ["en"], "segments": ["tech"], "tier": "browser-24m", "priority": 200,
+        "manifest": {
+            "schemaVersion": "localats.model.v1", "id": "localats-v2-24m-tech-en", "version": "2.0.0",
+            "filename": "localats-v2-24m-tech-en.onnx", "bytes": 37070972,
+            "sha256": "bc3d8901b4781939fa313f53d8873d8d158fccb406b556d4159308ace7e92ca8",
+            "tokenizerSha256": "f64652c0d4292921662f8a34068ed38c9db4a8e78daae667eaff88a30494ef8b",
+            "maxTokens": 7999, "windowMaxTokens": 4096, "windowOverlapTokens": 256,
+            "calibration": {"temperature": 1.0, "classBias": [-0.75, 0.0, 0.0, 0.0]},
+            "jdOnlyBio": True, "includeNullSlot": True,
+        },
+        "tokenizerBytes": 1571945, "executionProfile": dict(LOCALATS_V2_EXECUTION_PROFILE),
+        "capabilities": {
+            "runtimes": ["browser-wasm", "node-cpu", "python-onnx"],
+            "languagePairs": [{"job": "en", "resume": "en"}],
+            "pipeline": {"pipelineId": "tech-en-v2", "rulesetVersion": "2.0.0"},
+        },
+        "downloadBaseUrl": "https://models.localats.com",
+    },
+    {
+        "status": "available", "id": "localats-v2-68m-tech-en", "version": "2.0.0",
+        "languages": ["en"], "segments": ["tech"], "tier": "pro-68m", "priority": 180,
+        "manifest": {
+            "schemaVersion": "localats.model.v1", "id": "localats-v2-68m-tech-en", "version": "2.0.0",
+            "filename": "localats-v2-68m-tech-en.onnx", "bytes": 113974595,
+            "sha256": "b66775d2a15ad4430eb5120c177af74755f5350cb27a695f2f538e44a89d64b8",
+            "tokenizerSha256": "f64652c0d4292921662f8a34068ed38c9db4a8e78daae667eaff88a30494ef8b",
+            "maxTokens": 7999, "windowMaxTokens": 4096, "windowOverlapTokens": 256,
+            "calibration": {"temperature": 1.0, "classBias": [-0.75, 0.0, 0.0, 0.0]},
+            "jdOnlyBio": True, "includeNullSlot": True,
+        },
+        "tokenizerBytes": 1571945, "executionProfile": dict(LOCALATS_V2_EXECUTION_PROFILE),
+        "capabilities": {
+            "runtimes": ["node-cpu", "python-onnx"],
+            "languagePairs": [{"job": "en", "resume": "en"}],
+            "pipeline": {"pipelineId": "tech-en-v2", "rulesetVersion": "2.0.0"},
+        },
+    },
+    {
+        "status": "available", "id": "localats-v2-1b-tech-en", "version": "2.0.0",
+        "languages": ["en"], "segments": ["tech"], "tier": "server-1b", "priority": 210,
+        "manifest": {
+            "schemaVersion": "localats.model.v1", "id": "localats-v2-1b-tech-en", "version": "2.0.0",
+            "filename": "localats-v2-1b-tech-en.safetensors", "bytes": 2072663368,
+            "sha256": "a70617c6beffd0874da8a5a7a47af0e8c75d9786125755295714f8749ea61ba7",
+            "tokenizerSha256": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+            "maxTokens": 7999, "windowMaxTokens": 4096, "windowOverlapTokens": 256,
+            "calibration": {"temperature": 1.0, "classBias": [-0.05, 0.0, 0.05, 0.0]},
+            "jdOnlyBio": True, "includeNullSlot": True, "supportHeadType": "factored",
+        },
+        "tokenizerBytes": 3583228,
+        "configSha256": "f407a00298188ba3ca4ba86cc31fd20d8264197930a6266d7ef948b88b793b6f",
+        "configBytes": 2290,
+        "executionProfile": dict(LOCALATS_V2_SERVER_EXECUTION_PROFILE),
+        "capabilities": {
+            "runtimes": ["python-torch"],
+            "languagePairs": [{"job": "en", "resume": "en"}],
+            "pipeline": {"pipelineId": "tech-en-v2", "rulesetVersion": "2.0.0"},
+        },
+    },
+)
+_V1_PACK_CATALOG = (
     {
         "status": "available", "id": "localats-v1-32m-tech-en", "version": "1.1.0",
         "languages": ["en"], "segments": ["tech"], "tier": "browser-32m", "priority": 100,
@@ -44,6 +115,9 @@ _DEFAULT_PACK_CATALOG = (
         for region in (("eu",) if segment == "tech" else ("en", "eu"))
     ),
 )
+_DEFAULT_PACK_CATALOG = (*_V2_PACK_CATALOG, *_V1_PACK_CATALOG)
+V1_PACK_CATALOG = deepcopy(_V1_PACK_CATALOG)
+V2_PACK_CATALOG = deepcopy(_DEFAULT_PACK_CATALOG)
 DEFAULT_PACK_CATALOG = deepcopy(_DEFAULT_PACK_CATALOG)
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _LANGUAGE_CODE = re.compile(r"[a-z]{2}")
@@ -111,6 +185,8 @@ def validate_pack_catalog(catalog):
         if (manifest["id"] != model_id or manifest["version"] != pack["version"]
                 or not manifest.get("tokenizerSha256") or type(pack["tokenizerBytes"]) is not int
                 or not 1 <= pack["tokenizerBytes"] < 2**53
+                or ("configSha256" in pack and not _matches(re.compile(r"[0-9a-f]{64}"), pack["configSha256"]))
+                or ("configBytes" in pack and (type(pack["configBytes"]) is not int or not 1 <= pack["configBytes"] < 2**53))
                 or any(type(value) is not int for value in (maximum, window, overlap))
                 or not 8 <= window <= maximum <= manifest["maxTokens"] or not 0 <= overlap < window
                 or not _matches(_SLUG, profile["id"]) or profile["policy"] not in ("strict", "balanced")
@@ -147,14 +223,15 @@ def resolve_model_pack(input):
     if not _matches(_SLUG, segment):
         return fail("UNSUPPORTED_SEGMENT", "Choose a segment ID or auto.")
     if not _matches(_SLUG, model) or type(fallback) is not bool or runtime not in (
-            "node-cpu", "browser-wasm", "python-onnx"):
+            "node-cpu", "browser-wasm", "python-onnx", "python-torch"):
         return fail("UNSUPPORTED_MODEL", "Choose a valid model and runtime, and a boolean allow_fallback.")
     eligible_runtime = [p for p in available if runtime in p["capabilities"]["runtimes"]]
 
     def supports_pipeline(pack):
         pipe = pack["capabilities"]["pipeline"]
         return (pipe["pipelineId"] in pipelines
-                and (pipe["pipelineId"] != "tech-en-v1" or pipe["rulesetVersion"] == "1.1.3"))
+                and (pipe["pipelineId"] != "tech-en-v1" or pipe["rulesetVersion"] == "1.1.3")
+                and (pipe["pipelineId"] != "tech-en-v2" or pipe["rulesetVersion"] == "2.0.0"))
 
     candidates = [p for p in eligible_runtime if supports_pipeline(p)]
     if model != "auto":

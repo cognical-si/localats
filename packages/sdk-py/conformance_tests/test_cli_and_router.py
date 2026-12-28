@@ -120,7 +120,7 @@ class TestLocalAtsCli(unittest.TestCase):
                 self.assertEqual(payload["kind"], "summary")
                 self.assertTrue(payload["privacyApplied"])
                 self.assertEqual(payload["engine"]["runtime"], "python-onnx")
-                self.assertEqual(payload["engine"]["executionProfileId"], "localats-v1-4096-strict")
+                self.assertEqual(payload["engine"]["executionProfileId"], "localats-v2-4096-4096-256-balanced")
                 self.assertNotIn(_PRIVATE, json.dumps(payload))
                 self.assertNotIn("report", payload)
 
@@ -222,7 +222,7 @@ class TestLocalAtsCli(unittest.TestCase):
             (version / "ready.json").write_text(json.dumps({
                 "modelId": self.pack["id"], "modelVersion": self.pack["version"],
                 "modelSha256": self.pack["manifest"]["sha256"], "tokenizerSha256": self.pack["manifest"]["tokenizerSha256"],
-                "executionProfileId": "localats-v1-4096-strict", "runtime": "node-cpu",
+                "executionProfileId": self.pack["executionProfile"]["id"], "runtime": "node-cpu",
             }), encoding="utf-8")
             code, status = self.invoke("model-status")
             self.assertEqual((code, status["cacheLocationKind"], status["offlineReady"]), (0, "default", True))
@@ -250,28 +250,41 @@ class TestLocalAtsCli(unittest.TestCase):
 
 
 class TestPythonPackaging(unittest.TestCase):
-    @unittest.skipUnless(find_spec("build") and find_spec("setuptools"), "build and setuptools are needed for packaging")
+    @unittest.skipUnless(
+        __import__("shutil").which("maturin"),
+        "maturin is needed for native wheel and sdist packaging",
+    )
     def test_wheel_and_sdist_include_cli_and_assets(self):
+        maturin_bin = __import__("shutil").which("maturin")
         with TemporaryDirectory(prefix="localats-py-build-") as temporary:
-            directory = Path(temporary)
-            source = directory / "source"
-            copytree(_PACKAGE, source, ignore=ignore_patterns("__pycache__", ".cache", "*.egg-info", "build", "dist"))
-            output = directory / "dist"
-            result = subprocess.run(
-                [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(output), str(source)],
-                capture_output=True, text=True, timeout=90, check=False,
+            output = Path(temporary) / "dist"
+            output.mkdir(parents=True, exist_ok=True)
+            wheel_res = subprocess.run(
+                [maturin_bin, "build", "--release", "--interpreter", sys.executable, "--out", str(output)],
+                cwd=str(_PACKAGE),
+                capture_output=True, text=True, timeout=180, check=False,
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            data = ["localats/cli.py", "localats/tech-skills.json", "localats/router-data.json", "localats/py.typed"]
+            self.assertEqual(wheel_res.returncode, 0, wheel_res.stdout + wheel_res.stderr)
+            sdist_res = subprocess.run(
+                [maturin_bin, "sdist", "--out", str(output)],
+                cwd=str(_PACKAGE),
+                capture_output=True, text=True, timeout=180, check=False,
+            )
+            self.assertEqual(sdist_res.returncode, 0, sdist_res.stdout + sdist_res.stderr)
+            data = ["localats/cli.py", "localats/router-data.json", "localats/py.typed", "localats/_localats_core.pyi"]
             with ZipFile(next(output.glob("*.whl"))) as wheel:
                 names = wheel.namelist()
-                self.assertTrue(set(data).issubset(names))
-                self.assertTrue(any(name.endswith(".dist-info/licenses/LICENSE") for name in names))
+                self.assertTrue(set(data).issubset(names), f"Missing expected wheel entries: {set(data) - set(names)}")
+                self.assertTrue(
+                    any(name.startswith("localats/_localats_core") and name.endswith((".so", ".pyd")) for name in names),
+                    f"Missing compiled native extension in wheel: {names}",
+                )
+                self.assertTrue(any("LICENSE" in name for name in names))
                 script = next(name for name in names if name.endswith(".dist-info/entry_points.txt"))
-                self.assertIn(b"localats-py = localats.cli:main", wheel.read(script))
+                self.assertRegex(wheel.read(script).decode("utf-8"), r"localats-py\s*=\s*localats\.cli:main")
             with tarfile.open(next(output.glob("*.tar.gz"))) as source_archive:
                 names = {member.split("/", 1)[1]: member for member in source_archive.getnames() if "/" in member}
-                self.assertTrue(set(data + ["LICENSE", "README.md"]).issubset(names))
-                script = next(member for name, member in names.items() if name.endswith(".egg-info/entry_points.txt"))
-                with source_archive.extractfile(script) as entry_points:
-                    self.assertIn(b"localats-py = localats.cli:main", entry_points.read())
+                self.assertTrue(
+                    set(data + ["LICENSE", "README.md", "pyproject.toml", "Cargo.toml"]).issubset(names),
+                    f"Missing expected sdist entries: {set(data) - set(names)}",
+                )

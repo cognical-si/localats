@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from ..types import ReaderOutput
-from .pack import read_pack, verify_file, model_info
+from .pack import manifest_jd_only_bio, read_pack, verify_file, model_info
 
 
 def build_reader_class():
@@ -29,39 +29,58 @@ def build_reader_class():
             support_logits: [R, 4] float32 (supported, partial, not_evidenced, contradicted)
         """
 
-        def __init__(self, encoder: nn.Module):
+        def __init__(self, encoder: nn.Module, *, use_null_evidence_slot: bool = False, support_head_type: str = "flat"):
             super().__init__()
             self.encoder = encoder
             width = int(encoder.config.hidden_size)
             self.width = width
             self.scale = 1.0 / math.sqrt(width)
+            self.use_null_evidence_slot = bool(use_null_evidence_slot)
+            self.support_head_type = str(support_head_type)
 
             # Head 1: Fused JD requirement BIO + necessity tagger
             self.req_bio = nn.Linear(width, 5)
 
-            # Head 2: Bilinear requirement -> resume evidence attention
+            # Head 2: Bilinear requirement -> resume evidence attention (+ optional v2 null slot)
             self.evidence_query = nn.Linear(width, width, bias=False)
             self.evidence_key = nn.Linear(width, width, bias=False)
+            if self.use_null_evidence_slot:
+                self.null_evidence_key = nn.Parameter(torch.zeros(width))
+                self.null_evidence_value = nn.Parameter(torch.zeros(width))
 
-            # Head 3: 4-way requirement support classifier over [req, ev, req-ev, req*ev]
-            self.support = nn.Sequential(
-                nn.Linear(width * 4, 256),
-                nn.GELU(),
-                nn.Linear(256, 4),
-            )
+            # Head 3: 4-way requirement support classifier (flat or factored)
+            if self.support_head_type == "flat":
+                self.support = nn.Sequential(
+                    nn.Linear(width * 4, 256),
+                    nn.GELU(),
+                    nn.Linear(256, 4),
+                )
+            elif self.support_head_type == "factored":
+                self.support = nn.Sequential(
+                    nn.Linear(width * 4, 256),
+                    nn.GELU(),
+                )
+                self.support_presence = nn.Linear(256, 1)
+                self.support_refutation = nn.Linear(256, 1)
+                self.support_sufficiency = nn.Linear(256, 1)
+            else:
+                raise ValueError(f"Unsupported support_head_type: {self.support_head_type!r}")
 
         def forward(
             self,
             input_ids: torch.Tensor,
             attention_mask: torch.Tensor,
             resume_mask: torch.Tensor,
-            req_membership: torch.Tensor,
+            req_membership: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
             out = self.encoder(input_ids=input_ids, attention_mask=attention_mask)
             states = out.last_hidden_state  # [1, N, D]
-            hidden = states[0]  # [N, D]
-
             req_bio_logits = self.req_bio(states)  # [1, N, 5]
+            if req_membership is None or req_membership.shape[0] == 0:
+                empty_evidence = states.new_empty((0, states.shape[1]))
+                empty_support = states.new_empty((0, 4))
+                return states, req_bio_logits, empty_evidence, empty_support
+            hidden = states[0]  # [N, D]
 
             # Pool each JD requirement span using normalized membership matrix [R, N]
             req_vecs = torch.matmul(req_membership, hidden)  # [R, D]
@@ -75,16 +94,35 @@ def build_reader_class():
             mask_bias = (1.0 - resume_mask) * (-10000.0)  # [1, N]
             evidence_logits = raw_ev + mask_bias  # [R, N]
 
-            ev_weights = torch.softmax(evidence_logits, dim=-1)  # [R, N]
-            ev_vecs = torch.matmul(ev_weights, hidden)  # [R, D]
+            if self.use_null_evidence_slot:
+                null_logit = torch.matmul(q, self.null_evidence_key.unsqueeze(-1)) * self.scale  # [R, 1]
+                evidence_with_null = torch.cat((evidence_logits, null_logit), dim=-1)  # [R, N+1]
+                ev_weights = torch.softmax(evidence_with_null, dim=-1)  # [R, N+1]
+                ev_vecs = (
+                    torch.matmul(ev_weights[:, :-1], hidden)
+                    + ev_weights[:, -1:].to(hidden.dtype) * self.null_evidence_value.unsqueeze(0)
+                )  # [R, D]
+                out_evidence = evidence_with_null
+            else:
+                ev_weights = torch.softmax(evidence_logits, dim=-1)  # [R, N]
+                ev_vecs = torch.matmul(ev_weights, hidden)  # [R, D]
+                out_evidence = evidence_logits
 
             pair_feats = torch.cat(
                 (req_vecs, ev_vecs, req_vecs - ev_vecs, req_vecs * ev_vecs),
                 dim=-1,
             )  # [R, 4D]
-            support_logits = self.support(pair_feats)  # [R, 4]
+            if self.support_head_type == "flat":
+                support_logits = self.support(pair_feats)  # [R, 4]
+            else:
+                sh = self.support(pair_feats)
+                p = torch.sigmoid(self.support_presence(sh).squeeze(-1).float())
+                d = torch.sigmoid(self.support_refutation(sh).squeeze(-1).float())
+                s = torch.sigmoid(self.support_sufficiency(sh).squeeze(-1).float())
+                probs = torch.stack((p * (1.0 - d) * s, p * (1.0 - d) * (1.0 - s), 1.0 - p, p * d), dim=-1)
+                support_logits = torch.log(probs.clamp(min=1e-6, max=1.0)).to(pair_feats.dtype)
 
-            return states, req_bio_logits, evidence_logits, support_logits
+            return states, req_bio_logits, out_evidence, support_logits
 
     return TechATSReader
 
@@ -99,10 +137,13 @@ def _validate_optional_limit(name, value, minimum, maximum):
 
 class Torch1BBackend:
     def __init__(self, directory, *, manifest=None, device="auto", max_tokens=None, window_max_tokens=None,
-                 window_overlap_tokens=None, maxTokens=None, windowMaxTokens=None, windowOverlapTokens=None):
+                 window_overlap_tokens=None, maxTokens=None, windowMaxTokens=None, windowOverlapTokens=None,
+                 config_sha256=None, config_bytes=None):
         self.directory = Path(directory).resolve()
         self.manifest_source = manifest
         self.device = device
+        self._config_sha256 = config_sha256
+        self._config_bytes = config_bytes
         self.reader = None
         self._max_tokens_option = _validate_optional_limit(
             "max_tokens", max_tokens if max_tokens is not None else maxTokens, 8, 7999)
@@ -114,14 +155,49 @@ class Torch1BBackend:
         self.window_overlap_tokens = 256 if self._window_overlap_tokens_option is None else self._window_overlap_tokens_option
         self.max_tokens = self._max_tokens_option if self._max_tokens_option is not None else 7999
 
+    @property
+    def jd_only_bio(self):
+        manifest = getattr(self, "manifest", None)
+        return manifest_jd_only_bio(manifest) if manifest else False
+
+    @property
+    def jd_only_bio_pass(self):
+        return self.jd_only_bio
+
     def load(self):
         if self.reader is not None:
             return
         self.manifest, self.tokenizer = read_pack(self.directory, self.manifest_source, self.directory / "tokenizer.json")
-        if self.manifest["id"] != "localats-v1-1b-tech-en" or not self.manifest["filename"].endswith(".safetensors"):
-            raise ValueError("Expected a LocalATS v1 1B safetensors model manifest")
+        if self.manifest["id"] not in ("localats-v1-1b-tech-en", "localats-v2-1b-tech-en") or not self.manifest["filename"].endswith(".safetensors"):
+            raise ValueError("Expected a LocalATS v1/v2 1B safetensors model manifest")
         weights_path = self.directory / self.manifest["filename"]
         verify_file(weights_path, self.manifest)
+        config_sha = self._config_sha256
+        config_bytes = self._config_bytes
+        if config_sha is None:
+            from ..router import V2_PACK_CATALOG
+            pinned = next(
+                (p for p in V2_PACK_CATALOG
+                 if p.get("status") == "available"
+                 and p.get("id") == self.manifest["id"]
+                 and p.get("version") == self.manifest["version"]
+                 and p.get("manifest", {}).get("sha256") == self.manifest["sha256"]),
+                None,
+            )
+            if pinned is not None and pinned.get("configSha256"):
+                config_sha = pinned["configSha256"]
+                config_bytes = pinned.get("configBytes")
+        config_path = self.directory / "config.json"
+        if config_sha is not None:
+            from .pack import read_verified_bytes, open_regular_file
+            from hashlib import sha256 as _sha256
+            if config_bytes is not None:
+                read_verified_bytes(config_path, {"bytes": config_bytes, "sha256": config_sha})
+            else:
+                with open_regular_file(config_path) as (handle, _info):
+                    raw_cfg = handle.read()
+                if _sha256(raw_cfg).hexdigest() != config_sha:
+                    raise ValueError("Model config.json SHA-256 mismatch")
         import torch
         from safetensors.torch import load_file
         from transformers import AutoConfig, AutoModel
@@ -138,15 +214,22 @@ class Torch1BBackend:
         config = AutoConfig.from_pretrained(str(self.directory), local_files_only=True, trust_remote_code=False)
         if getattr(config, "max_position_embeddings", 0) < self.manifest["maxTokens"]:
             raise ValueError("Encoder context is smaller than the manifest context")
+        state = load_file(str(weights_path), device=device)
+        use_null_slot = bool(
+            getattr(config, "localats_use_null_evidence_slot", False)
+            or self.manifest.get("includeNullSlot")
+            or "null_evidence_key" in state
+        )
+        support_head_type = "factored" if "support_presence.weight" in state else "flat"
+        self._use_null_slot = use_null_slot
         with torch.device("meta"):
             encoder = AutoModel.from_config(config, trust_remote_code=False, attn_implementation="sdpa")
-            reader = build_reader_class()(encoder)
-        state = load_file(str(weights_path), device=device)
+            reader = build_reader_class()(encoder, use_null_evidence_slot=use_null_slot, support_head_type=support_head_type)
         # ModernBERT has nonpersistent RoPE buffers. Building on CPU initializes
         # those buffers while assign=True reuses the verified checkpoint tensors.
         if any(buffer.is_meta for buffer in reader.buffers()):
             encoder = AutoModel.from_config(config, trust_remote_code=False, attn_implementation="sdpa")
-            reader = build_reader_class()(encoder)
+            reader = build_reader_class()(encoder, use_null_evidence_slot=use_null_slot, support_head_type=support_head_type)
         reader.load_state_dict(state, strict=True, assign=True)
         del state
         self.max_tokens = (self._max_tokens_option if self._max_tokens_option is not None
@@ -166,12 +249,22 @@ class Torch1BBackend:
             overlap = 256
         self.window_overlap_tokens = int(overlap)
         self.calibration = self.manifest["calibration"]
-        use_bf16 = device == "cpu" or device == "mps" or torch.cuda.is_bf16_supported(including_emulation=False)
+        # Use BF16 on MPS and native-BF16 CUDA GPUs; on CPU use float32 unless x86 AVX512-BF16 is present
+        # because emulated CPU BF16 (e.g. Apple Silicon CPU) is ~10-20x slower than float32.
+        cpu_bf16 = False
+        if device == "cpu":
+            try:
+                cpu_bf16 = bool(getattr(torch.backends, "mkldnn", None) and torch.backends.mkldnn.is_available()
+                                and hasattr(torch.ops.mkldnn, "_is_mkldnn_bf16_supported")
+                                and torch.ops.mkldnn._is_mkldnn_bf16_supported())
+            except Exception:
+                cpu_bf16 = False
+        use_bf16 = cpu_bf16 or device == "mps" or (str(device).startswith("cuda") and torch.cuda.is_bf16_supported(including_emulation=False))
         self.dtype = torch.bfloat16 if use_bf16 else torch.float32
         try:
             self.reader = reader.eval().to(device=device, dtype=self.dtype)
         except (RuntimeError, TypeError):
-            if device != "mps" or self.dtype != torch.bfloat16:
+            if device not in ("mps", "cpu") or self.dtype != torch.bfloat16:
                 raise
             self.dtype = torch.float32
             self.reader = reader.eval().to(device=device, dtype=self.dtype)
@@ -181,15 +274,29 @@ class Torch1BBackend:
             raise RuntimeError("Load the LocalATS reader first")
         torch = self.torch
         ids, start = request.input_ids, request.resume_start
+        membership = request.membership
         with torch.inference_mode():
             _, bio, evidence, support = self.reader(
                 input_ids=torch.tensor([ids], dtype=torch.long, device=self.runtime),
                 attention_mask=torch.ones((1, len(ids)), dtype=torch.long, device=self.runtime),
                 resume_mask=torch.tensor([[start <= i < len(ids) - 1 for i in range(len(ids))]],
                                          dtype=self.dtype, device=self.runtime),
-                req_membership=torch.tensor(request.membership, dtype=self.dtype, device=self.runtime),
+                req_membership=(torch.tensor(membership, dtype=self.dtype, device=self.runtime)
+                                if membership else None),
             )
-        return ReaderOutput(bio[0].float().tolist(), support.float().tolist(), evidence.float().tolist())
+        if not membership:
+            return ReaderOutput(bio[0].float().tolist(), [], [])
+        ev_f = evidence.float()
+        if getattr(self, "_use_null_slot", False) and ev_f.shape[-1] == len(ids) + 1:
+            resume_and_null = torch.cat([ev_f[:, start:len(ids) - 1], ev_f[:, len(ids):len(ids) + 1]], dim=-1)
+            null_probs = torch.softmax(resume_and_null, dim=-1)[:, -1].tolist()
+            return ReaderOutput(
+                bio[0].float().tolist(),
+                support.float().tolist(),
+                ev_f[:, :len(ids)].tolist(),
+                null_evidence_prob=null_probs,
+            )
+        return ReaderOutput(bio[0].float().tolist(), support.float().tolist(), ev_f.tolist())
 
     def get_info(self):
         if self.reader is None:

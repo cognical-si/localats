@@ -11,11 +11,12 @@ import sys
 
 from . import LocalATS
 from .backends.pack import open_regular_file, read_pack_record, verify_file, verify_pinned_manifest
-from .router import DEFAULT_PACK_CATALOG, LOCALATS_V1_EXECUTION_PROFILE, resolve_model_pack
+from .router import LOCALATS_V2_EXECUTION_PROFILE, V2_PACK_CATALOG, resolve_model_pack
 
 
 _RUNTIME = "python-onnx"
-_PROFILE = LOCALATS_V1_EXECUTION_PROFILE
+DEFAULT_PACK_CATALOG = V2_PACK_CATALOG
+_PROFILE = LOCALATS_V2_EXECUTION_PROFILE
 _MAX_FILE_BYTES = 25 * 1024 * 1024
 _COVERAGE_FIELDS = (
     "matchScore", "verdict", "requiredSupported", "requiredTotal", "preferredSupported", "preferredTotal",
@@ -120,6 +121,14 @@ def _pack_identity(pack):
     }
 
 
+def _effective_profile_id(pack, policy):
+    profile = pack["executionProfile"]
+    if policy == profile["policy"]:
+        return profile["id"]
+    prefix = "localats-v2" if str(pack.get("version", "")).startswith("2.") else "localats-v1"
+    return f"{prefix}-{profile['maxTokens']}-{profile['windowMaxTokens']}-{profile['windowOverlapTokens']}-{policy}"
+
+
 def _pack_directory(root, location, pack):
     paths = [root]
     if location == "default":
@@ -134,6 +143,14 @@ def _pack_directory(root, location, pack):
                 raise ValueError("Model pack directory is not a directory")
     except FileNotFoundError:
         return None
+
+    if location == "custom":
+        try:
+            manifest_record = read_pack_record(directory / "model_manifest.json")
+            if isinstance(manifest_record, dict) and manifest_record.get("id") and manifest_record.get("id") != pack["id"]:
+                return None
+        except FileNotFoundError:
+            pass
 
     present = 0
     for name in names:
@@ -151,19 +168,20 @@ def _pack_directory(root, location, pack):
 
     verify_pinned_manifest(directory, pack["manifest"])
     if location == "default":
-        marker = {**_pack_identity(pack), "executionProfileId": _PROFILE["id"], "runtime": "node-cpu"}
+        profile_id = pack["executionProfile"]["id"]
+        marker = {**_pack_identity(pack), "executionProfileId": profile_id, "runtime": "node-cpu"}
         if read_pack_record(directory / "ready.json") != marker:
             raise ValueError("Invalid model pack ready marker")
     return directory
 
 
-def _project_audit(report, pack, routing, include_quotes):
+def _project_audit(report, pack, routing, include_quotes, policy="strict"):
     result = {
         "schemaVersion": "localats.tool.audit.v1",
         "routing": routing,
         "engine": {
             "modelId": pack["id"], "modelVersion": pack["version"],
-            "runtime": _RUNTIME, "executionProfileId": _PROFILE["id"],
+            "runtime": _RUNTIME, "executionProfileId": _effective_profile_id(pack, policy),
         },
         "privacyApplied": not include_quotes,
     }
@@ -201,10 +219,11 @@ def _audit(args, root, location):
                 action=f"Run: localats model install {pack['id']}",
             )
         manifest = pack["manifest"]
+        profile = pack["executionProfile"]
         reader = LocalATS.from_onnx(
             directory / manifest["filename"], manifest=manifest, tokenizer_bytes=pack["tokenizerBytes"],
-            providers=("CPUExecutionProvider",), policy=_PROFILE["policy"], max_tokens=_PROFILE["maxTokens"],
-            window_max_tokens=_PROFILE["windowMaxTokens"], window_overlap_tokens=_PROFILE["windowOverlapTokens"],
+            providers=("CPUExecutionProvider",), policy=profile["policy"], max_tokens=profile["maxTokens"],
+            window_max_tokens=profile["windowMaxTokens"], window_overlap_tokens=profile["windowOverlapTokens"],
         )
     except ImportError:
         raise _CliError(
@@ -218,7 +237,7 @@ def _audit(args, root, location):
     with reader:
         report = reader.audit(resume=resume, job_description=job, evaluation_date=evaluation_date, policy=args.policy)
     return (0 if report.score.verdict == "Strong Match" else 2), _project_audit(
-        report, pack, route["routing"], args.include_quotes,
+        report, pack, route["routing"], args.include_quotes, args.policy,
     )
 
 

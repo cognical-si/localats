@@ -39,11 +39,40 @@ class ReaderInput:
     membership: list[list[float]]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class ReaderOutput:
     bio: list[list[float]]
     support: list[list[float]]
     evidence: list[list[float]]
+    null_evidence_prob: list[float] | None = None
+    evidence_null_logits: list[float] | None = None
+
+    def __init__(self, bio, support, evidence, null_evidence_prob=None, evidence_null_logits=None, **aliases):
+        if null_evidence_prob is None:
+            for key in ("null_evidence_probability", "nullEvidenceProbability", "nullEvidenceProb"):
+                if key in aliases:
+                    null_evidence_prob = aliases.pop(key)
+                    break
+        if evidence_null_logits is None:
+            for key in ("null_evidence_logits", "evidenceNullLogits", "nullEvidenceLogits"):
+                if key in aliases:
+                    evidence_null_logits = aliases.pop(key)
+                    break
+        if aliases:
+            raise TypeError(f"Unexpected ReaderOutput arguments: {', '.join(sorted(aliases))}")
+        object.__setattr__(self, "bio", bio)
+        object.__setattr__(self, "support", support)
+        object.__setattr__(self, "evidence", evidence)
+        object.__setattr__(self, "null_evidence_prob", null_evidence_prob)
+        object.__setattr__(self, "evidence_null_logits", evidence_null_logits)
+
+    @property
+    def null_evidence_probability(self):
+        return self.null_evidence_prob
+
+    @property
+    def null_evidence_logits(self):
+        return self.evidence_null_logits
 
 
 class ReaderBackend(Protocol):

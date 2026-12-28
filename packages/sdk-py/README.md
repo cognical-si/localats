@@ -15,10 +15,11 @@ localats-py model-status --model-dir ./model --json
 localats-py audit resume.txt job.txt --model-dir ./model --date 2026-12-18 --json
 ```
 
-Supply an existing, complete `localats-v1-32m-tech-en` pack with
-`model_manifest.json`, `tokenizer.json` and the ONNX file. Use `--model-dir` or
-`LOCALATS_MODEL_DIR` for the directory containing those files. With neither set,
-the CLI checks the shared managed model cache under
+Supply an existing, complete `localats-v2-24m-tech-en` pack with
+`model_manifest.json`, `tokenizer.json` and the ONNX file (archived
+`localats-v1-32m-tech-en` packs remain supported via `--model localats-v1-32m-tech-en`).
+Use `--model-dir` or `LOCALATS_MODEL_DIR` for the directory containing those files.
+With neither set, the CLI checks the shared managed model cache under
 `${XDG_CACHE_HOME:-$HOME/.cache}/localats/models`.
 
 Both commands work offline and verify the manifest against the pinned release,

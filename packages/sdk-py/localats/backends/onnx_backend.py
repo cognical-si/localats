@@ -1,8 +1,41 @@
+from math import exp, isfinite
 from pathlib import Path
 
 from ..types import ReaderOutput
-from .pack import read_manifest, read_pack, read_verified_bytes, model_info
+from .pack import manifest_jd_only_bio, read_manifest, read_pack, read_verified_bytes, model_info
 from ..router import LOCALATS_V1_EXECUTION_PROFILE
+
+
+def _null_probability_for_row(row, resume_start, input_length):
+    values = list(row[resume_start:input_length - 1]) + [row[input_length]]
+    if not all(map(isfinite, values)):
+        raise ValueError("ONNX returned non-finite logits")
+    peak = max(values)
+    exps = [exp(value - peak) for value in values]
+    total = sum(exps)
+    return exps[-1] / total
+
+
+def _nested_list(value):
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [_nested_list(item) for item in value]
+    return value
+
+
+def _flat_values(tensor):
+    result = []
+
+    def visit(item):
+        if isinstance(item, (list, tuple)):
+            for entry in item:
+                visit(entry)
+        else:
+            result.append(float(item))
+
+    visit(_nested_list(tensor))
+    return result
 
 
 class OnnxBackend:
@@ -29,6 +62,15 @@ class OnnxBackend:
             if value is not None and (type(value) is not int or not low <= value <= high):
                 raise ValueError(f"{name} must be an integer between {low} and {high}")
 
+    @property
+    def jd_only_bio(self):
+        manifest = getattr(self, "manifest", None)
+        return manifest_jd_only_bio(manifest) if manifest else False
+
+    @property
+    def jd_only_bio_pass(self):
+        return self.jd_only_bio
+
     def load(self):
         if self.session is not None:
             return
@@ -54,13 +96,55 @@ class OnnxBackend:
         if self.session is None:
             raise RuntimeError("Load the LocalATS reader first")
         ids, start = request.input_ids, request.resume_start
-        bio, support, evidence = self.session.run(
-            ["req_bio_logits", "support_logits", "evidence_logits"],
-            {"input_ids": [ids], "attention_mask": [[1] * len(ids)],
-             "resume_mask": [[float(start <= i < len(ids) - 1) for i in range(len(ids))]],
-             "req_membership": request.membership},
+        length = len(ids)
+        placeholder = len(request.membership) == 0
+        membership = [[0.0] * length] if placeholder else request.membership
+        output_names = ["req_bio_logits", "support_logits", "evidence_logits"]
+        get_outputs = getattr(self.session, "get_outputs", None)
+        if callable(get_outputs):
+            try:
+                available = {row.name for row in get_outputs()}
+            except Exception:
+                available = set()
+            for name in ("null_evidence_prob", "evidence_null_logits"):
+                if name in available:
+                    output_names.append(name)
+        raw = self.session.run(
+            output_names,
+            {"input_ids": [ids], "attention_mask": [[1] * length],
+             "resume_mask": [[float(start <= i < length - 1) for i in range(length)]],
+             "req_membership": membership},
         )
-        return ReaderOutput(bio[0].tolist(), support.tolist(), evidence.tolist())
+        if isinstance(raw, dict):
+            results = raw
+        else:
+            results = dict(zip(output_names, raw))
+        bio = _nested_list(results["req_bio_logits"])[0]
+        if placeholder:
+            return ReaderOutput(bio, [], [])
+        support = _nested_list(results["support_logits"])
+        evidence = _nested_list(results["evidence_logits"])
+        null_probability = None
+        if evidence and all(len(row) == length + 1 for row in evidence):
+            null_probability = [_null_probability_for_row(row, start, length) for row in evidence]
+        elif "null_evidence_prob" in results:
+            parsed = _flat_values(results["null_evidence_prob"])
+            if len(parsed) != len(membership):
+                raise ValueError("Unexpected ONNX null_evidence_prob dimensions")
+            if not all(isfinite(value) and 0.0 <= value <= 1.0 for value in parsed):
+                raise ValueError("ONNX returned invalid null evidence probability")
+            null_probability = parsed
+        null_logits = None
+        if "evidence_null_logits" in results:
+            parsed = _flat_values(results["evidence_null_logits"])
+            if len(parsed) != len(membership):
+                raise ValueError("Unexpected ONNX evidence_null_logits dimensions")
+            if not all(map(isfinite, parsed)):
+                raise ValueError("ONNX returned non-finite logits")
+            null_logits = parsed
+        return ReaderOutput(bio, support, evidence,
+                            null_evidence_prob=null_probability,
+                            evidence_null_logits=null_logits)
 
     def get_info(self):
         if self.session is None:

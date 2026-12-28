@@ -22,28 +22,58 @@ def open_regular_file(path):
         os.close(fd)
 
 
+_MANIFEST_KEYS = frozenset({
+    "schemaVersion", "id", "version", "filename", "bytes", "sha256", "tokenizerSha256",
+    "maxTokens", "windowMaxTokens", "windowOverlapTokens", "reduce_range",
+    "jdOnlyBio", "jdOnlyBioPass", "includeNullSlot", "supportHeadType", "calibration",
+})
+_CALIBRATION_KEYS = frozenset({"temperature", "classBias"})
+
+
 def validate_manifest(m):
-    calibration = m.get("calibration") or {}
+    if not isinstance(m, dict) or set(m.keys()) - _MANIFEST_KEYS:
+        raise ValueError("Invalid LocalATS v1 model manifest")
+    calibration = m.get("calibration")
+    if not isinstance(calibration, dict) or set(calibration.keys()) - _CALIBRATION_KEYS:
+        raise ValueError("Invalid LocalATS v1 model manifest")
     temperature = calibration.get("temperature")
     bias = calibration.get("classBias")
     valid_number = lambda value: type(value) in (int, float) and isfinite(value)
     model_id = m.get("id")
-    valid_id = isinstance(model_id, str) and re.fullmatch(r"localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*", model_id)
-    valid_window = (m.get("windowMaxTokens") is None or (type(m.get("windowMaxTokens")) is int and 8 <= m["windowMaxTokens"] <= 7999))
-    valid_overlap = (m.get("windowOverlapTokens") is None or (type(m.get("windowOverlapTokens")) is int and 0 <= m["windowOverlapTokens"] <= 7999))
+    valid_id = type(model_id) is str and bool(re.fullmatch(r"localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*", model_id))
+    valid_window = ("windowMaxTokens" not in m or (type(m["windowMaxTokens"]) is int and 8 <= m["windowMaxTokens"] <= 7999))
+    valid_overlap = ("windowOverlapTokens" not in m or (type(m["windowOverlapTokens"]) is int and 0 <= m["windowOverlapTokens"] <= 7999))
     if (m.get("schemaVersion") != "localats.model.v1" or not valid_id
-            or not re.fullmatch(r"1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", str(m.get("version")))
+            or type(m.get("version")) is not str
+            or not re.fullmatch(r"[12]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", m["version"])
             or m.get("filename") not in (f"{model_id}.onnx", f"{model_id}.safetensors")
-            or not re.fullmatch(r"[0-9a-f]{64}", str(m.get("sha256")))
+            or type(m.get("sha256")) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", m["sha256"])
             or type(m.get("bytes")) is not int or not 1 <= m["bytes"] < 2**53
-            or "tokenizerSha256" in m and not re.fullmatch(r"[0-9a-f]{64}", str(m["tokenizerSha256"]))
+            or ("tokenizerSha256" in m and (type(m["tokenizerSha256"]) is not str
+                                            or not re.fullmatch(r"[0-9a-f]{64}", m["tokenizerSha256"])))
             or type(m.get("maxTokens")) is not int or not 8 <= m["maxTokens"] <= 7999
             or not valid_window or not valid_overlap
             or ("reduce_range" in m and type(m["reduce_range"]) is not bool)
+            or ("jdOnlyBioPass" in m and type(m["jdOnlyBioPass"]) is not bool)
+            or ("jdOnlyBio" in m and type(m["jdOnlyBio"]) is not bool)
+            or ("includeNullSlot" in m and type(m["includeNullSlot"]) is not bool)
+            or ("supportHeadType" in m and (type(m["supportHeadType"]) is not str
+                                            or m["supportHeadType"] not in ("flat", "factored")))
             or not valid_number(temperature) or temperature <= 0
-            or not isinstance(bias, list) or len(bias) != 4 or not all(map(valid_number, bias))):
+            or not isinstance(bias, list) or len(bias) != 4 or not all(map(valid_number, bias))
+            or not all(-0.75 <= value <= 0.75 for value in bias)):
         raise ValueError("Invalid LocalATS v1 model manifest")
     return m
+
+
+def manifest_jd_only_bio(manifest):
+    if not isinstance(manifest, dict):
+        return False
+    capabilities = manifest.get("capabilities")
+    return (manifest.get("jdOnlyBioPass") is True or manifest.get("jdOnlyBio") is True
+            or (isinstance(capabilities, dict) and (
+                capabilities.get("jdOnlyBioPass") is True or capabilities.get("jdOnlyBio") is True)))
 
 
 def read_manifest(directory, manifest=None):

@@ -1,277 +1,389 @@
+import array
+import json
 from math import isfinite
-import re
+import sys
 
-from .normalize import normalize_text, utf16_offsets, wire_spans
-from .structure.timeline import parse_timeline
-from .structure.jd_resolver import decode_bio, heading_lines, membership_indexes, resolve_requirements
-from .inference.windowing import plan_windows
-from .inference.calibration import calibrate
-from .inference.evidence import merge_predictions, project_evidence
-from .guardrails.tenure_guard import tenure_guard
-from .guardrails.skill_guard import production_scope_rescue, skill_guard
-from .guardrails.copy_guard import audit_copy, word_count
-from .guardrails.scorer import score_coverage
-from .types import AuditReportV1, Finding, ReaderInput
+from . import _localats_core as _core
+from .bpe_tokenizer import ByteLevelBpeTokenizer, Token
+from .types import AuditReportV1, Finding, ReaderInput, Score
+
+_IS_LITTLE = sys.byteorder == "little"
 
 
-def plan_job_batches(job, tokens, limit):
-    limit = max(1, int(limit))
-    if len(tokens) <= limit:
-        return [{"tokens": list(tokens)}]
-    heading_ranges = heading_lines(job)
-    blocks = []
-    previous = None
-    pending_blank = False
-    for match in re.finditer(r"[^\r\n]*(?:\r?\n|$)", job):
-        raw = match[0]
-        if not raw or match.start() >= len(job):
-            continue
-        start = match.start()
-        end = start + len(raw)
-        content = re.sub(r"\r?\n$", "", raw)
-        text = content.strip()
-        if not text:
-            if previous is not None:
-                previous["end"] = end
-            pending_blank = True
-            continue
-        heading = any(r["charStart"] < end and r["charEnd"] > start for r in heading_ranges)
-        lower_start = bool(text[0].islower())
-        if (previous is not None and not pending_blank and lower_start and not heading
-                and not previous["text"].endswith((".", "!", "?"))):
-            previous["end"] = end
-            previous["text"] = previous["text"] + " " + text
-            pending_blank = False
-            continue
-        block = {"start": start if blocks else 0, "end": end, "text": text, "heading": heading}
-        blocks.append(block)
-        previous = block
-        pending_blank = False
-    if previous is not None:
-        previous["end"] = len(job)
-    with_tokens = []
-    for block in blocks:
-        block_tokens = [token for token in tokens if block["start"] <= token.start < block["end"]]
-        if block_tokens:
-            with_tokens.append(dict(block, tokens=block_tokens))
-    if not with_tokens:
-        return [{"tokens": list(tokens[i:i + limit])} for i in range(0, len(tokens), limit)]
-    resolved = resolve_requirements(job)
-    priority_blocks = [block for block in with_tokens
-                       if block["heading"] or any(block["start"] < req["charEnd"] and block["end"] > req["charStart"]
-                                                  for req in resolved)]
-    selected_blocks = priority_blocks or with_tokens
-    batches = []
-    current = None
-    active_heading = []
-    for block in selected_blocks:
-        if block["heading"] and len(block["tokens"]) <= limit:
-            active_heading = block["tokens"]
-        prefix = [] if block["heading"] else active_heading
-        if current is not None and len(current) + len(block["tokens"]) <= limit:
-            current.extend(block["tokens"])
-            continue
-        if current:
-            batches.append({"tokens": current})
-            current = None
-        if len(block["tokens"]) <= limit:
-            use_prefix = prefix if prefix and len(prefix) + len(block["tokens"]) <= limit else []
-            current = list(use_prefix) + list(block["tokens"])
-            continue
-        use_prefix = prefix if prefix and len(prefix) < limit else []
-        capacity = max(1, limit - len(use_prefix))
-        for offset in range(0, len(block["tokens"]), capacity):
-            chunk = block["tokens"][offset:offset + capacity]
-            batches.append({"tokens": list(use_prefix) + list(chunk)})
-    if current:
-        batches.append({"tokens": current})
-    return batches or [{"tokens": list(tokens[:limit])}]
+class ExtractedJobRequirements(list):
+    """Resolved requirements list carrying JD extraction diagnostics and a bound PreparedJob handle."""
+
+    def __init__(self, requirements, diagnostics, prepared_job=None):
+        super().__init__(requirements)
+        self._diagnostics = diagnostics
+        self._prepared_job = prepared_job
+
+    @property
+    def requirements(self):
+        return self
+
+    @property
+    def diagnostics(self):
+        return self._diagnostics
+
+    @property
+    def prepared_job(self):
+        return self._prepared_job
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            if key == "requirements":
+                return self
+            if key == "diagnostics":
+                return self._diagnostics
+            raise KeyError(key)
+        return super().__getitem__(key)
 
 
-def audit(backend, resume, job, evaluation_date, policy, cancellation, *,
-          annotated_requirements=None, observe_neural=None):
+def plan_job_batches(job: str, tokens, limit: int) -> list[dict]:
+    wire = [{"id": int(t.id), "start": int(t.start), "end": int(t.end)} for t in tokens]
+    batches = json.loads(_core.plan_job_batches_json(job, json.dumps(wire), max(1, int(limit))))
+    return [{"tokens": [Token(t["id"], t["start"], t["end"]) for t in batch["tokens"]]} for batch in batches]
+
+
+def _unpack_u32_le(data: bytes) -> list[int]:
+    arr = array.array("I")
+    arr.frombytes(data)
+    if not _IS_LITTLE:
+        arr.byteswap()
+    return arr.tolist()
+
+
+def _unpack_f32_matrix(data: bytes, rows: int, cols: int) -> list[list[float]]:
+    if rows == 0:
+        return []
+    arr = array.array("f")
+    arr.frombytes(data)
+    if not _IS_LITTLE:
+        arr.byteswap()
+    vals = arr.tolist()
+    return [vals[r * cols:(r + 1) * cols] for r in range(rows)]
+
+
+def _pack_f64_le(values: list[float]) -> bytes:
+    arr = array.array("d", values)
+    if not _IS_LITTLE:
+        arr.byteswap()
+    return arr.tobytes()
+
+
+def _pack_reader_output(output, request: ReaderInput):
+    n = len(request.input_ids)
+    r = len(request.membership)
+    bio = getattr(output, "bio", None)
+    support = getattr(output, "support", None)
+    evidence = getattr(output, "evidence", None)
+    null_prob = getattr(output, "null_evidence_prob", None)
+    null_logit = getattr(output, "evidence_null_logits", None)
+
+    if not isinstance(bio, (list, tuple)) or len(bio) != n:
+        raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+    bio_flat: list[float] = []
+    for row in bio:
+        if not isinstance(row, (list, tuple)) or len(row) != 5:
+            raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+        for v in row:
+            fv = float(v)
+            if not isfinite(fv):
+                raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+            bio_flat.append(fv)
+
+    if not isinstance(support, (list, tuple)) or not isinstance(evidence, (list, tuple)):
+        raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+    valid_rows = (lambda count: count in (0, 1)) if r == 0 else (lambda count: count == r)
+    if not valid_rows(len(support)) or not valid_rows(len(evidence)) or len(support) != len(evidence):
+        raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+
+    n_reqs = len(support)
+    support_flat: list[float] = []
+    for row in support:
+        if not isinstance(row, (list, tuple)) or len(row) != 4:
+            raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+        for v in row:
+            fv = float(v)
+            if not isfinite(fv):
+                raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+            support_flat.append(fv)
+
+    evidence_cols = 0 if n_reqs == 0 else len(evidence[0])
+    if n_reqs > 0 and evidence_cols not in (n, n + 1):
+        raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+    evidence_flat: list[float] = []
+    for row in evidence:
+        if not isinstance(row, (list, tuple)) or len(row) != evidence_cols:
+            raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+        for v in row:
+            fv = float(v)
+            if not isfinite(fv):
+                raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+            evidence_flat.append(fv)
+
+    null_prob_bytes = None
+    null_prob_len = 0
+    if null_prob is not None:
+        if not isinstance(null_prob, (list, tuple)) or len(null_prob) != r:
+            raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+        np_flat: list[float] = []
+        for v in null_prob:
+            fv = float(v)
+            if not isfinite(fv) or fv < 0.0 or fv > 1.0:
+                raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+            np_flat.append(fv)
+        null_prob_bytes = _pack_f64_le(np_flat)
+        null_prob_len = r
+
+    null_logit_bytes = None
+    null_logit_len = 0
+    if null_logit is not None:
+        if not isinstance(null_logit, (list, tuple)) or len(null_logit) != r:
+            raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+        nl_flat: list[float] = []
+        for v in null_logit:
+            fv = float(v)
+            if not isfinite(fv):
+                raise ValueError("Reader returned invalid BIO, support, or evidence logits")
+            nl_flat.append(fv)
+        null_logit_bytes = _pack_f64_le(nl_flat)
+        null_logit_len = r
+
+    return (
+        _pack_f64_le(bio_flat),
+        n,
+        _pack_f64_le(support_flat),
+        n_reqs,
+        _pack_f64_le(evidence_flat),
+        evidence_cols,
+        null_prob_bytes,
+        null_prob_len,
+        null_logit_bytes,
+        null_logit_len,
+    )
+
+
+def _backend_jd_only_bio(backend) -> bool:
+    return bool(
+        getattr(backend, "jd_only_bio", False)
+        or getattr(backend, "jd_only_bio_pass", False)
+        or getattr(backend, "supports_jd_only_bio", False)
+    )
+
+
+def _get_core_tokenizer(tokenizer) -> _core.Tokenizer:
+    core_tok = getattr(tokenizer, "_core", None)
+    if isinstance(core_tok, _core.Tokenizer):
+        return core_tok
+    raise TypeError("tokenizer must be an instance of ByteLevelBpeTokenizer")
+
+
+def _select_provided_requirements(annotated_requirements, pre_extracted_requirements, requirements, prepared_job):
+    provided = [
+        value for value in (annotated_requirements, pre_extracted_requirements, requirements, prepared_job)
+        if value is not None
+    ]
+    if len(provided) > 1:
+        raise ValueError("Provide only one requirements input")
+    return provided[0] if provided else None
+
+
+def _decode_resume(resume) -> str:
+    if isinstance(resume, (bytes, bytearray, memoryview)):
+        try:
+            return bytes(resume).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Resume bytes must be valid UTF-8") from exc
+    if not isinstance(resume, str):
+        raise TypeError("Resume must be a UTF-8 string or bytes")
+    return resume
+
+
+def _report_from_dict(raw: dict) -> AuditReportV1:
+    s = raw["score"]
+    score = Score(
+        s["matchScore"],
+        s["verdict"],
+        s["earnedPoints"],
+        s["maxPoints"],
+        s["requiredSupported"],
+        s["requiredTotal"],
+        s["preferredSupported"],
+        s["preferredTotal"],
+        s["mandatoryGaps"],
+    )
+    findings = [
+        Finding(
+            reqId=f["reqId"],
+            text=f["text"],
+            necessity=f["necessity"],
+            label=f["label"],
+            probabilities=f["probabilities"],
+            confidence=f["confidence"],
+            entropy=f["entropy"],
+            evidenceSpans=f["evidenceSpans"],
+            subSkills=f["subSkills"],
+            trace=f["trace"],
+            duration=f.get("duration"),
+        )
+        for f in raw["findings"]
+    ]
+    return AuditReportV1(
+        model=raw["model"],
+        evaluation_date=raw["evaluationDate"],
+        document_diagnostics=raw["documentDiagnostics"],
+        timeline=raw["timeline"],
+        copy_audit=raw["copyAudit"],
+        score=score,
+        findings=findings,
+    )
+
+
+def extract_job_requirements(job: str, backend, tokenizer=None, *, cancellation=None, **_options) -> ExtractedJobRequirements:
+    """Run the JD-only BIO extraction pass and return resolved requirements with diagnostics."""
+    def check():
+        if cancellation is not None and cancellation():
+            raise InterruptedError("LocalATS audit cancelled")
+
+    check()
+    active_tokenizer = backend.tokenizer if tokenizer is None else tokenizer
+    try:
+        info = backend.get_info()
+    except AttributeError:
+        info = {
+            "id": "localats-unloaded",
+            "version": "0.0.0",
+            "backend": "unknown",
+            "runtime": "unknown",
+            "sha256": "0" * 64,
+        }
+    session = _core.ExtractJobSession(
+        _get_core_tokenizer(active_tokenizer),
+        int(backend.max_tokens),
+        json.dumps(info),
+        job,
+    )
+    while True:
+        check()
+        step = json.loads(session.next_step_json())
+        if step["kind"] == "complete":
+            prepared = session.take_prepared_job()
+            reqs = json.loads(prepared.requirements_json())
+            diags = json.loads(prepared.diagnostics_json())
+            return ExtractedJobRequirements(reqs, diags, prepared_job=prepared)
+        input_ids = _unpack_u32_le(session.take_input_ids_bytes())
+        membership = _unpack_f32_matrix(
+            session.take_membership_f32_bytes(),
+            int(step["membershipRows"]),
+            int(step["seqLen"]),
+        )
+        request = ReaderInput(input_ids, int(step["resumeStart"]), membership)
+        check()
+        output = backend.score(request)
+        check()
+        packed = _pack_reader_output(output, request)
+        session.submit(int(step["requestId"]), *packed)
+
+
+def audit(
+    backend,
+    resume,
+    job: str,
+    evaluation_date: str,
+    policy: str,
+    cancellation,
+    *,
+    annotated_requirements=None,
+    requirements=None,
+    pre_extracted_requirements=None,
+    prepared_job=None,
+    jd_only_bio_pass=None,
+) -> AuditReportV1:
     if policy not in ("strict", "balanced"):
         raise ValueError("Unknown LocalATS scoring policy")
-    if isinstance(resume, bytes):
-        resume = resume.decode("utf-8")
-    resume = normalize_text(resume)
-    job = normalize_text(job)
-    timeline = parse_timeline(resume, evaluation_date)
-    if not job.strip() or not resume.strip():
-        raise ValueError("Provide resume text and a job description")
-    tokenizer = backend.tokenizer
-    all_job_tokens = tokenizer.tokenize(job)
-    resume_tokens = tokenizer.tokenize(resume)
-    budget = min(7999, backend.max_tokens)
-    job_limit = min(2048, (budget * 35) // 100)
-    job_batches = plan_job_batches(job, all_job_tokens, job_limit)
-    max_job_tokens = max((len(batch["tokens"]) for batch in job_batches), default=0)
-    base_capacity = budget - max_job_tokens - 3
-    window_limit = getattr(backend, "window_max_tokens", None)
-    if window_limit is None:
-        window_limit = getattr(backend, "windowMaxTokens", None)
-    if window_limit:
-        window_limit = min(base_capacity, int(window_limit))
-    else:
-        window_limit = base_capacity
-    overlap = getattr(backend, "window_overlap_tokens", None)
-    if overlap is None:
-        overlap = getattr(backend, "windowOverlapTokens", None)
-    if overlap is None or not isinstance(overlap, int) or overlap < 0:
-        overlap = 256
-    windows = plan_windows(resume, resume_tokens, window_limit, overlap)
-    if not windows or not any(batch["tokens"] for batch in job_batches):
-        raise ValueError("Both documents must contain model tokens")
-    diagnostics = dict(resumeWords=word_count(resume), resumeTokens=len(resume_tokens),
-                       jdTokens=(len(job_batches[0]["tokens"]) if len(job_batches) == 1 else max_job_tokens),
-                       windowCount=len(windows), warnings=[])
-    if len(all_job_tokens) > job_limit or len(job_batches) > 1:
-        diagnostics["jdTrimmedFromTokens"] = len(all_job_tokens)
-        diagnostics["warnings"].append("jd_trimmed")
+    if jd_only_bio_pass is not None and type(jd_only_bio_pass) is not bool:
+        raise ValueError("jd_only_bio_pass must be a boolean")
 
-    def prepare(window, batch_tokens, specs):
-        ids = [tokenizer.cls_id, *(token.id for token in batch_tokens), tokenizer.sep_id,
-               *(token.id for token in resume_tokens[window["tokenStart"]:window["tokenEnd"]]), tokenizer.sep_id]
-        indexes = [membership_indexes(row, batch_tokens) for row in specs] if specs else [[-1]]
-        membership = []
-        for row in indexes:
-            mask = [0.] * len(ids)
-            for index in row:
-                mask[index + 1] = 1 / len(row)
-            membership.append(mask)
-        return ReaderInput(ids, len(batch_tokens) + 2, membership)
+    def check():
+        if cancellation is not None:
+            result = cancellation()
+            if result:
+                raise InterruptedError("LocalATS audit cancelled")
 
-    def run(window, batch_tokens, specs):
-        request = prepare(window, batch_tokens, specs)
-        cancellation()
+    check()
+    resume_text = _decode_resume(resume)
+    provided = _select_provided_requirements(
+        annotated_requirements, pre_extracted_requirements, requirements, prepared_job
+    )
+    bound_prepared = None
+    pre_extracted_json = None
+    if isinstance(provided, _core.PreparedJob):
+        bound_prepared = provided
+    elif isinstance(provided, ExtractedJobRequirements) and isinstance(provided.prepared_job, _core.PreparedJob):
+        bound_prepared = provided.prepared_job
+    elif provided is not None:
+        pre_extracted_json = json.dumps(list(provided))
+
+    jd_only = (
+        bound_prepared is None
+        and pre_extracted_json is None
+        and (_backend_jd_only_bio(backend) if jd_only_bio_pass is None else jd_only_bio_pass)
+    )
+    window_max = getattr(backend, "window_max_tokens", None)
+    window_overlap = getattr(backend, "window_overlap_tokens", None)
+    config = {
+        "modelInfo": backend.get_info(),
+        "maxTokens": int(backend.max_tokens),
+        **({"windowMaxTokens": int(window_max)} if window_max is not None else {}),
+        **({"windowOverlapTokens": int(window_overlap)} if window_overlap is not None else {}),
+        "jdOnlyBio": bool(jd_only),
+        "independentBio": bool(getattr(backend, "independent_bio", False)),
+        "calibration": backend.calibration,
+        "policy": policy,
+    }
+    session = _core.AuditSession(
+        _get_core_tokenizer(backend.tokenizer),
+        json.dumps(config),
+        resume_text,
+        job,
+        evaluation_date,
+        prepared_job=bound_prepared,
+        pre_extracted_json=pre_extracted_json,
+    )
+    while True:
+        check()
+        step = json.loads(session.next_step_json())
+        if step["kind"] == "complete":
+            return _report_from_dict(step["report"])
+        input_ids = _unpack_u32_le(session.take_input_ids_bytes())
+        membership = _unpack_f32_matrix(
+            session.take_membership_f32_bytes(),
+            int(step["membershipRows"]),
+            int(step["seqLen"]),
+        )
+        request = ReaderInput(input_ids, int(step["resumeStart"]), membership)
+        check()
         output = backend.score(request)
-        cancellation()
-        n, r = len(request.input_ids), len(request.membership)
-        for matrix, height, width in (
-            (output.bio, n, 5), (output.support, r, 4), (output.evidence, r, n)
-        ):
-            if len(matrix) != height or any(len(row) != width or not all(map(isfinite, row)) for row in matrix):
-                raise ValueError("Reader returned invalid BIO, support, or evidence logits")
-        return output
+        check()
+        packed = _pack_reader_output(output, request)
+        session.submit(int(step["requestId"]), *packed)
 
-    first_window = windows[0]
-    predictions = []
-    if len(job_batches) == 1:
-        batch_tokens = job_batches[0]["tokens"]
-        if annotated_requirements is None:
-            first = run(first_window, batch_tokens, [])
-            resolved = resolve_requirements(job, decode_bio(job, batch_tokens, first.bio))
-        else:
-            resolved = annotated_requirements
-        specs = [req for req in resolved if membership_indexes(req, batch_tokens)]
-        omitted = len(resolved) - len(specs)
-        spec_ids = {id(req) for req in specs}
-        omitted_mandatory = sum(1 for req in resolved
-                                if id(req) not in spec_ids and req.get("necessity") == "required")
-        if len(specs) != len(resolved):
-            diagnostics["warnings"].append("requirements_outside_model_context")
-        if not specs:
-            diagnostics["warnings"].append("no_requirements_resolved")
-        predictions = [[] for _ in specs]
-        if specs:
-            for window in windows:
-                result = run(window, batch_tokens, specs)
-                tokens = resume_tokens[window["tokenStart"]:window["tokenEnd"]]
-                resume_start = len(batch_tokens) + 2
-                for r in range(len(predictions)):
-                    evidence = project_evidence(resume, tokens,
-                                                result.evidence[r][resume_start:resume_start + len(tokens)])
-                    predictions[r].append(dict(calibrate(result.support[r], backend.calibration), evidence=evidence))
-    else:
-        first_batch = job_batches[0]
-        if annotated_requirements is None:
-            rule_resolved = resolve_requirements(job)
-            initial = [req for req in rule_resolved if membership_indexes(req, first_batch["tokens"])]
-            first = run(first_window, first_batch["tokens"], initial)
-            resolved = resolve_requirements(job, decode_bio(job, first_batch["tokens"], first.bio))
-        else:
-            resolved = annotated_requirements
-        scored_resolved_indexes = []
-        batch_resolved_indexes = [[] for _ in job_batches]
-        for index, req in enumerate(resolved):
-            batch_index = next((i for i, batch in enumerate(job_batches)
-                                if membership_indexes(req, batch["tokens"])), None)
-            if batch_index is not None:
-                scored_resolved_indexes.append(index)
-                batch_resolved_indexes[batch_index].append(index)
-        specs = [resolved[index] for index in scored_resolved_indexes]
-        score_positions = {resolved_index: position for position, resolved_index in enumerate(scored_resolved_indexes)}
-        omitted = len(resolved) - len(specs)
-        scored_set = set(scored_resolved_indexes)
-        omitted_mandatory = sum(1 for index, req in enumerate(resolved)
-                                if index not in scored_set and req.get("necessity") == "required")
-        if len(specs) != len(resolved):
-            diagnostics["warnings"].append("requirements_outside_model_context")
-        if not specs:
-            diagnostics["warnings"].append("no_requirements_resolved")
-        predictions = [[] for _ in specs]
-        for batch_index, resolved_indexes in enumerate(batch_resolved_indexes):
-            if not resolved_indexes:
-                continue
-            batch_tokens = job_batches[batch_index]["tokens"]
-            batch_specs = [resolved[index] for index in resolved_indexes]
-            for window in windows:
-                result = run(window, batch_tokens, batch_specs)
-                tokens = resume_tokens[window["tokenStart"]:window["tokenEnd"]]
-                resume_start = len(batch_tokens) + 2
-                for local_index, resolved_index in enumerate(resolved_indexes):
-                    position = score_positions[resolved_index]
-                    evidence = project_evidence(
-                        resume, tokens,
-                        result.evidence[local_index][resume_start:resume_start + len(tokens)])
-                    predictions[position].append(
-                        dict(calibrate(result.support[local_index], backend.calibration), evidence=evidence))
-    diagnostics["scoredRequirements"] = len(specs)
-    diagnostics["omittedRequirements"] = omitted
-    diagnostics["omittedMandatoryCount"] = omitted_mandatory
-    diagnostics["coverageComplete"] = omitted == 0
-    skills = [skill_guard(row["quote"], resume) for row in specs]
-    findings = []
-    neural_findings = []
-    for spec, skill, prediction in zip(specs, skills, predictions):
-        neural = merge_predictions(prediction, [item["id"] for item in skill["subSkills"]])
-        if observe_neural is not None:
-            neural_findings.append(dict(reqId=spec["reqId"], label=neural["label"],
-                                        evidenceSpans=neural["evidenceSpans"]))
-        tenure = tenure_guard(neural["label"], spec["quote"], timeline, {
-            "resume": resume,
-            "requiredSkillIds": [item["id"] for item in skill["subSkills"]],
-            "denied": bool(skill["denials"]),
-        })
-        rules = ([tenure["rule"]] if "rule" in tenure else []) + skill["rules"]
-        label = tenure["label"]
-        if label == "supported" and "non_production_scope_cap" in rules:
-            label = "partial"
-        evidence = neural["evidenceSpans"]
-        if skill["denials"]:
-            label, evidence = "contradicted", skill["denials"]
-            rules.append("explicit_skill_denial")
-        if (label == "partial" and len(prediction) > 1 and not skill["denials"]
-                and not any(rule.startswith("tenure_") for rule in rules)
-                and production_scope_rescue(spec["quote"], resume)):
-            label = "supported"
-            rules.append("production_scope_rescue")
-        findings.append(dict(neural, reqId=spec["reqId"], text=spec["quote"], necessity=spec["necessity"],
-                             label=label, subSkills=skill["subSkills"], duration=tenure.get("duration"),
-                             evidenceSpans=evidence,
-                             trace=dict(neuralLabel=neural["label"], rulesApplied=rules, finalLabel=label)))
-    if observe_neural is not None:
-        observe_neural(resume, job, specs, neural_findings)
-    copy = audit_copy(resume, job, specs, findings)
-    for row in findings:
-        if row["reqId"] in copy["flaggedRequirementIds"]:
-            row["label"] = row["trace"]["finalLabel"] = "partial"
-            row["trace"]["rulesApplied"].append("jd_copy_cap")
-    offsets = utf16_offsets(resume)
-    score = score_coverage(findings, policy, {
-        "coverageComplete": diagnostics["coverageComplete"],
-        "omittedMandatoryCount": omitted_mandatory,
-    })
-    return AuditReportV1(backend.get_info(), evaluation_date, diagnostics, wire_spans(timeline, offsets),
-                         wire_spans(copy, offsets), score,
-                         [Finding(**wire_spans(row, offsets)) for row in findings])
+
+def audit_preview(resume: str, job_description: str, evaluation_date: str,
+                  *, metadata=None, uncertain_layout_override=None) -> dict:
+    """Deterministic rule-based preview audit powered by the canonical Rust core."""
+    return json.loads(
+        _core.audit_preview_json(
+            _decode_resume(resume),
+            job_description,
+            evaluation_date,
+            json.dumps(metadata) if metadata is not None else None,
+            uncertain_layout_override,
+        )
+    )
+
+
+def audit_resume(backend, resume, job, evaluation_date, policy="strict", cancellation=None, **options) -> AuditReportV1:
+    return audit(backend, resume, job, evaluation_date, policy, cancellation, **options)

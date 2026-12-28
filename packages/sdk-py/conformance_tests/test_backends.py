@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_PKG = str(Path(__file__).resolve().parents[1])
+if _PKG not in sys.path:
+    sys.path.append(_PKG)
 
 from localats import LocalATS
 from localats.backends.onnx_backend import OnnxBackend

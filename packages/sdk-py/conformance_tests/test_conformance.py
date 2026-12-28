@@ -6,19 +6,20 @@ import sys
 import unittest
 
 PACKAGE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PACKAGE))
+if str(PACKAGE) not in sys.path:
+    sys.path.append(str(PACKAGE))
 
 from localats import LocalATS, ByteLevelBpeTokenizer
-from localats.guardrails.copy_guard import audit_copy
+from localats.guardrails.copy_guard import audit_copy, flagged_copy_has_independent_evidence
 from localats.guardrails.scorer import score_coverage
-from localats.guardrails.skill_guard import production_scope_rescue, skill_guard
+from localats.guardrails.skill_guard import implied_skill_work_rescue, production_scope_rescue, skill_guard
 from localats.guardrails.tenure_guard import tenure_guard
 from localats.inference.calibration import calibrate
 from localats.inference.evidence import merge_predictions, project_evidence, select_evidence
 from localats.inference.windowing import plan_windows
 from localats.normalize import normalize_with_offsets, utf16_offsets, wire_spans
 from localats.structure.date_parser import parse_date_ranges
-from localats.structure.jd_resolver import resolve_requirements, trim_job
+from localats.structure.jd_resolver import drop_contained_requirements, resolve_requirements, trim_job
 from localats.structure.tech_skills import expand_implied_skills, match_tech_skills
 from localats.structure.timeline import parse_timeline
 from localats.types import ReaderOutput
@@ -35,9 +36,14 @@ class MockReader:
     calibration = CALIBRATION
     max_tokens = 256
 
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, *, support_logits=None, null_mode=None,
+                 null_logit=None, null_probability=None):
         self.tokenizer = tokenizer
         self.calls = []
+        self.support_logits = list(support_logits) if support_logits is not None else [8, 0, 0, 0]
+        self.null_mode = null_mode
+        self.null_logit = null_logit
+        self.null_probability = null_probability
 
     def load(self):
         pass
@@ -48,9 +54,22 @@ class MockReader:
     def score(self, request):
         self.calls.append(request)
         size, count = len(request.input_ids), len(request.membership)
+        evidence = []
+        for _ in range(count):
+            row = [0] * size
+            if self.null_mode == "n_plus_one":
+                row.append(float(self.null_logit if self.null_logit is not None else 0.0))
+            evidence.append(row)
+        extra = {}
+        if self.null_mode == "aux_probability":
+            probability = float(self.null_probability if self.null_probability is not None else 0.99)
+            extra["null_evidence_prob"] = [probability] * count
+        elif self.null_mode == "aux_logit":
+            extra["evidence_null_logits"] = [
+                float(self.null_logit if self.null_logit is not None else 100.0)] * count
         return ReaderOutput([[1, 0, 0, 0, 0] for _ in range(size)],
-                            [[8, 0, 0, 0] for _ in range(count)],
-                            [[0] * size for _ in range(count)])
+                            [list(self.support_logits) for _ in range(count)],
+                            evidence, **extra)
 
     def get_info(self):
         return dict(id="localats-v1-fixture", version="1.0.0", backend="mock", runtime="test", sha256="0" * 64)
@@ -96,6 +115,27 @@ def run_case(case, fixture):
         if seed_ids is None:
             seed_ids = matched
         return {"matched": matched, "expanded": expand_implied_skills(seed_ids)}
+    if kind == "copy_independence":
+        requirements = case.get("requirements") or resolve_requirements(job)
+        evidence = [dict(quote=quote, charStart=resume.index(quote), charEnd=resume.index(quote) + len(quote),
+                         attentionMass=1)
+                    for quote in case.get("evidence", [])]
+        findings = [dict(reqId=row["reqId"], label="supported", evidenceSpans=evidence) for row in requirements]
+        copy = audit_copy(resume, job, requirements, findings)
+        flagged = set(copy["flaggedRequirementIds"])
+        result = []
+        for row in requirements:
+            if row["reqId"] not in flagged:
+                continue
+            independent = flagged_copy_has_independent_evidence(evidence, copy["copiedSpans"])
+            result.append(dict(reqId=row["reqId"],
+                               label="partial" if independent else "not_evidenced",
+                               rule="jd_copy_cap" if independent else "jd_copy_no_independent_evidence"))
+        return result
+    if kind == "implied_rescue":
+        return wire_spans(implied_skill_work_rescue(text, resume), utf16_offsets(resume))
+    if kind == "drop_contained":
+        return [row["reqId"] for row in drop_contained_requirements(case["requirements"])]
     if kind == "production_rescue":
         return production_scope_rescue(text, resume)
     if kind == "normalize_offsets":
@@ -107,11 +147,16 @@ def run_case(case, fixture):
     if kind == "evidence":
         tokens = tokenizer.tokenize(text)
         logits = [case["lineLogits"][text.count("\n", 0, token.start)] for token in tokens]
-        spans = project_evidence(text, tokens, logits)
+        spans = project_evidence(text, tokens, logits, null_logit=case.get("nullLogit"))
         return wire_spans(select_evidence(spans, case.get("skills", [])), utf16_offsets(text))
     if kind == "merge":
-        predictions = [dict(calibrate(row["logits"], case.get("calibration", CALIBRATION)), evidence=row["evidence"])
-                       for row in case["predictions"]]
+        predictions = []
+        for row in case["predictions"]:
+            prediction = dict(calibrate(row["logits"], case.get("calibration", CALIBRATION)),
+                              evidence=row["evidence"])
+            if "nullEvidenceProbability" in row:
+                prediction["nullEvidenceProbability"] = row["nullEvidenceProbability"]
+            predictions.append(prediction)
         return merge_predictions(predictions, case.get("skills", []))
     if kind == "scoring":
         return score_coverage(case["findings"], case.get("policy", "strict"), case.get("coverage")).to_dict()
@@ -159,7 +204,15 @@ def run_case(case, fixture):
                     resumeTokens=len(resume_tokens), windows=wire_spans(windows, utf16_offsets(resume)),
                     maxObservedInput=max(len(call.input_ids) for call in reader.calls), reports=reports)
     if kind == "audit":
-        return LocalATS(backend=MockReader(tokenizer)).audit(resume=resume, job_description=job, evaluation_date=EVALUATION).to_dict()
+        options = case.get("reader") or {}
+        reader = MockReader(
+            tokenizer,
+            support_logits=options.get("supportLogits"),
+            null_mode=options.get("evidenceNullMode"),
+            null_logit=options.get("nullLogit"),
+            null_probability=options.get("nullProbability"))
+        return LocalATS(backend=reader).audit(resume=resume, job_description=job,
+                                              evaluation_date=EVALUATION).to_dict()
     raise ValueError(f"Unknown fixture operation {kind}")
 
 

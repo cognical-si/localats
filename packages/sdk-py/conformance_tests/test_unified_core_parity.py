@@ -1,0 +1,125 @@
+"""Cross-SDK parity tests verifying the canonical PyO3 native Rust core."""
+from pathlib import Path
+import sys
+import unittest
+
+PACKAGE = Path(__file__).resolve().parents[1]
+if str(PACKAGE) not in sys.path:
+    sys.path.append(str(PACKAGE))
+
+from localats import ByteLevelBpeTokenizer, LocalATS, audit_preview, extract_job_requirements
+from localats.guardrails.skill_guard import production_scope_rescue, skill_guard
+from localats.normalize import normalize_with_offsets
+from localats.structure.tech_skills import match_tech_skills
+from localats.structure.timeline import parse_timeline
+from localats.types import ReaderOutput
+
+TOKENIZER_JSON = {"model": {"type": "BPE", "vocab": {"[CLS]": 1, "[SEP]": 2, "[UNK]": 3}}}
+
+
+class _MockReader:
+    calibration = {"temperature": 1.0, "classBias": [0.0, 0.0, 0.0, 0.0]}
+    max_tokens = 512
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.calls = []
+
+    def load(self):
+        pass
+
+    def dispose(self):
+        pass
+
+    def get_info(self):
+        return {
+            "id": "localats-v2-mock",
+            "version": "2.0.0",
+            "backend": "mock",
+            "runtime": "test",
+            "sha256": "0" * 64,
+        }
+
+    def score(self, request):
+        self.calls.append(request)
+        n = len(request.input_ids)
+        r = len(request.membership)
+        return ReaderOutput(
+            [[1.0, 0.0, 0.0, 0.0, 0.0] for _ in range(n)],
+            [[8.0, 0.0, 0.0, 0.0] for _ in range(r)],
+            [[0.0] * n for _ in range(r)],
+        )
+
+
+class TestUnifiedCoreParity(unittest.TestCase):
+    def test_unicode_codepoint_offsets_across_emoji_and_ligatures(self):
+        resume = "🚀 Built Python and Kubernetes services in production (Jan 2021 - Present)."
+        hits = {h["id"]: h for h in match_tech_skills(resume)}
+        self.assertEqual(resume[hits["lang:python"]["start"]:hits["lang:python"]["end"]], "Python")
+        self.assertEqual(resume[hits["devops:kubernetes"]["start"]:hits["devops:kubernetes"]["end"]], "Kubernetes")
+
+        tl = parse_timeline(resume, "2026-12-18")
+        self.assertEqual(len(tl["intervals"]), 1)
+        iv = tl["intervals"][0]
+        self.assertEqual(resume[iv["charStart"]:iv["charEnd"]], "Jan 2021 - Present")
+
+        norm, offsets = normalize_with_offsets("🚀 ﬁle\r\n")
+        self.assertEqual(norm, "🚀 file\n")
+        self.assertEqual(len(offsets), len(norm))
+
+    def test_hardened_guardrail_semantics_match_rust(self):
+        self.assertTrue(production_scope_rescue(
+            "Production experience with Java 21 or Python.",
+            "Experience:\n- Maintained Java 17 services in production.\n- Deployed Python services in production.",
+        ))
+        self.assertFalse(production_scope_rescue(
+            "Production experience with Java 21 or Go.",
+            "Experience:\n- Maintained Java 17 services in production.\n- Deployed Python services in production.",
+        ))
+        self.assertFalse(production_scope_rescue(
+            "Production experience with Kubernetes.",
+            "Experience:\n- Worked alongside the platform team that managed Kubernetes clusters in production.",
+        ))
+        sg = skill_guard("Experience with Rust", "Experience:\n- No production experience with Rust.")
+        self.assertTrue(sg["denials"])
+        self.assertEqual(sg["denials"][0]["source"], "explicit_denial")
+
+    def test_prepared_job_preserves_coverage_and_plain_list_fails_closed(self):
+        tokenizer = ByteLevelBpeTokenizer(TOKENIZER_JSON)
+        reader = _MockReader(tokenizer)
+        job = "Requirements:\n- Experience with Python\n- Experience with Redis"
+        resume = "Experience:\n- Built Python and Redis services in production (2020 - Present)."
+        extracted = extract_job_requirements(job, reader, tokenizer)
+        self.assertIsNotNone(extracted.prepared_job)
+        self.assertEqual(len(extracted.prepared_job.normalized_jd_sha256), 64)
+
+        with LocalATS(backend=reader, jd_only_bio_pass=True) as ats:
+            bound = ats.audit(
+                resume=resume,
+                job_description=job,
+                evaluation_date="2026-12-18",
+                prepared_job=extracted.prepared_job,
+            )
+            self.assertTrue(bound.document_diagnostics["coverageComplete"])
+            self.assertNotIn("caller_supplied_requirements", bound.document_diagnostics["warnings"])
+
+            untrusted = ats.audit(
+                resume=resume,
+                job_description=job,
+                evaluation_date="2026-12-18",
+                pre_extracted_requirements=list(extracted),
+            )
+            self.assertIn("caller_supplied_requirements", untrusted.document_diagnostics["warnings"])
+            self.assertFalse(untrusted.document_diagnostics["coverageComplete"])
+
+    def test_audit_preview_returns_grounded_findings(self):
+        job = "Requirements:\n- Production experience with Python\n- Active TS/SCI clearance"
+        resume = "🚀 Experience:\n- Built and operated Python services in production (2021 - Present)."
+        preview = audit_preview(resume, job, "2026-12-18")
+        self.assertEqual(preview["model"]["backend"], "preview")
+        py_finding = next(f for f in preview["findings"] if "Python" in f["text"])
+        self.assertEqual(py_finding["label"], "supported")
+
+
+if __name__ == "__main__":
+    unittest.main()
