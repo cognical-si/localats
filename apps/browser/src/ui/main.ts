@@ -14,7 +14,6 @@ import { setupModelPanel } from "./model-panel";
 import { bindModelStatus, failureMessage, progressLine, progressOf } from "./model-status";
 import { anchor } from "./anchor";
 import { setupInfoSheet } from "./info-sheet";
-import { setupBenchmarks } from "./benchmarks";
 import { setupFooterMenu } from "./footer-menu";
 import { bindShortcuts, renderShortcutHints, renderShortcutPage } from "./shortcuts";
 import { setupTooltips } from "./tooltip";
@@ -26,11 +25,21 @@ function get<T extends HTMLElement>(selector: string) {
   return document.querySelector<T>(selector)!;
 }
 
+const isLocalHost = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+function siteUrl(pathname: string, hash = "") {
+  return `${isLocalHost ? "http://localhost:4321" : "https://localats.com"}${pathname}${hash}`;
+}
+function redirectLegacyBenchmarksHash() {
+  if (location.hash === "#benchmarks") location.replace(siteUrl("/benchmarks/"));
+}
+redirectLegacyBenchmarksHash();
+window.addEventListener("hashchange", redirectLegacyBenchmarksHash);
+
 await initLocale();
-if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+if (isLocalHost) {
   for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-site-link]")) {
     const url = new URL(link.href);
-    link.href = `http://localhost:4321${url.pathname}${url.hash}`;
+    link.href = siteUrl(url.pathname, url.hash);
   }
 }
 for (const year of document.querySelectorAll("#copyright-year, [data-year]")) year.textContent = String(new Date().getFullYear());
@@ -193,6 +202,10 @@ async function read(file: File) {
     updateInputs();
   } catch (error) {
     if (request !== fileRequest) return;
+    // Never leave a prior candidate's résumé active when a replacement file fails to read.
+    prepared = undefined;
+    resume.value = "";
+    controller.invalidate();
     fileStatus.classList.add("error");
     fileStatus.textContent = error instanceof Error ? error.message : text("fileFailed");
   } finally {
@@ -399,7 +412,6 @@ bindShortcuts({
 });
 setupTooltips();
 setupInfoSheet();
-setupBenchmarks();
 setupFooterMenu();
 
 for (const [input, id] of [[resume, "resume"], [textarea, "job"]] as const) {
@@ -427,7 +439,7 @@ if (url.searchParams.get("example") === "1" && !resume.value && !textarea.value)
   history.replaceState(null, "", url);
   get("#try-example").click();
 }
-startRuntimeStatus();
+startRuntimeStatus(models);
 bindModelStatus(models);
 models.subscribe(() => {
   if (!busy) return;

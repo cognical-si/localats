@@ -1,6 +1,6 @@
 {
   "name": "@cognical/localats-mcp",
-  "version": "1.1.3",
+  "version": "2.0.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -24,7 +24,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@cognical/localats": "1.1.3",
+    "@cognical/localats": "2.0.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "onnxruntime-node": "1.22.0",
     "pdfjs-dist": "^6.5.438",

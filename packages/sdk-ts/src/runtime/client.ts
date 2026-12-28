@@ -3,9 +3,15 @@ import type { AuditInput, LocalATS, Policy } from "../types.js";
 import type { ReaderBackend } from "./backend.js";
 import type { IngestOptions } from "../ingest/index.js";
 
-export interface CommonOptions extends IngestOptions { policy?: Policy; signal?: AbortSignal }
+export interface CommonOptions extends IngestOptions {
+  policy?: Policy;
+  signal?: AbortSignal;
+  jdOnlyBioPass?: boolean;
+}
 
-export async function createWithBackend(backend: ReaderBackend, { policy, signal, pdfWorkerUrl }: CommonOptions = {}): Promise<LocalATS> {
+export async function createWithBackend(
+  backend: ReaderBackend, { policy, signal, pdfWorkerUrl, jdOnlyBioPass }: CommonOptions = {},
+): Promise<LocalATS> {
   if (policy !== undefined && policy !== "strict" && policy !== "balanced") {
     throw new Error("Unknown LocalATS scoring policy");
   }
@@ -19,13 +25,17 @@ export async function createWithBackend(backend: ReaderBackend, { policy, signal
   }
   let queue: Promise<void> = Promise.resolve();
   let disposal: Promise<void> | undefined;
+  const performAudit = (input: AuditInput) => {
+    if (disposal) return Promise.reject(new Error("LocalATS is disposed"));
+    const effectiveInput = input.jdOnlyBioPass === undefined && jdOnlyBioPass !== undefined
+      ? { ...input, jdOnlyBioPass } : input;
+    const result = queue.then(() => audit(backend, effectiveInput, input.policy === undefined ? policy : input.policy, { pdfWorkerUrl }));
+    queue = result.then(() => undefined, () => undefined);
+    return result;
+  };
   return {
-    audit(input: AuditInput) {
-      if (disposal) return Promise.reject(new Error("LocalATS is disposed"));
-      const result = queue.then(() => audit(backend, input, input.policy === undefined ? policy : input.policy, { pdfWorkerUrl }));
-      queue = result.then(() => undefined, () => undefined);
-      return result;
-    },
+    audit: performAudit,
+    auditResume: performAudit,
     dispose() {
       disposal ??= queue.then(() => backend.dispose());
       return disposal;

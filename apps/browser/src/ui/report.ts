@@ -7,7 +7,7 @@ import { NECESSITY_WEIGHTS } from "@cognical/localats/rules";
 import type { Necessity } from "@cognical/localats";
 type ScoreBreakdownItem = AuditResult["coverage"]["breakdown"][number];
 import { format, formatNumber, formatPercent, text } from "../i18n";
-import { auditModeNotice, feedbackHref } from "./report-mode";
+import { auditModeNotice, feedbackHref, scoreLevel, verdictDecision } from "./report-mode";
 import { icon, make } from "./dom";
 import { createEvidenceViewer } from "./evidence-viewer";
 
@@ -62,33 +62,24 @@ function copyNotices({ copied, stuffed, warnings }: Pick<AuditResult, "copied" |
   return notices;
 }
 
-/** The verdict's colour, shared by its dot and the points bar: green at 80+, teal when close (65–79), amber for partial (50–64), red below 50. */
-function scoreLevel({ strongMatch, matchScore }: AuditResult["coverage"]) {
-  if (strongMatch || matchScore >= strongThreshold) return "strong";
-  if (matchScore >= closeThreshold) return "close";
-  return matchScore >= 50 ? "fair" : "weak";
-}
-
 /**
  * Names the result and says what would change it: how many required items fall short, and the score the
  * résumé would reach with all of them supported.
  */
 function verdict({ coverage }: AuditResult) {
-  if (coverage.strongMatch) return { title: text("strongMatch"), reason: text("reasonStrong") };
-  const title = text(
-    coverage.matchScore >= strongThreshold ? "almostStrong"
-      : coverage.matchScore >= closeThreshold ? "closeMatch"
-        : coverage.matchScore >= 50 ? "notStrongYet"
-          : "weakMatch",
-  );
-  const count = coverage.mandatoryGaps.length;
-  if (!count) return { title, reason: text("reasonPreferred") };
-  const gaps = count === 1 ? text("gapsOne") : format("gapsMany", { count: formatNumber(count) });
-  const open = new Set(coverage.mandatoryGaps.map(({ reqId }) => reqId));
-  const reachable = coverage.breakdown.reduce((sum, item) => sum + (open.has(item.reqId) ? item.weight : item.earned), 0);
-  const projected = coverage.totalWeight ? Math.round((reachable / coverage.totalWeight) * 100) : 0;
-  const score = formatPercent(projected);
-  return { title, reason: format(projected >= strongThreshold ? "reasonReach" : "reasonPartway", { gaps, score }) };
+  const decision = verdictDecision(coverage);
+  if (decision.kind === "incomplete") {
+    return {
+      title: text(decision.titleKey),
+      reason: format("reasonIncompleteCoverage", { score: formatPercent(coverage.matchScore) }),
+    };
+  }
+  if (decision.kind === "strong" || decision.kind === "preferred") {
+    return { title: text(decision.titleKey), reason: text(decision.reasonKey) };
+  }
+  const gaps = decision.count === 1 ? text("gapsOne") : format("gapsMany", { count: formatNumber(decision.count) });
+  const score = formatPercent(decision.projected);
+  return { title: text(decision.titleKey), reason: format(decision.projected >= strongThreshold ? "reasonReach" : "reasonPartway", { gaps, score }) };
 }
 
 const lineAt = (source: string, offset: number) => source.slice(0, offset).split("\n").length;
@@ -403,7 +394,7 @@ export function createReport() {
     const { coverage, engine } = current;
     const runtime = engine === "preview" ? text("preview") : `ONNX · ${engine.toUpperCase()}`;
     const lines = [
-      `LocalATS · ${runtime} · ${new Date().toLocaleDateString()}`,
+      `LocalATS · ${runtime} · ${current.evaluationDate}`,
       `${formatPercent(coverage.matchScore)} · ${verdict(current).title}`,
       timelineSummary(current),
       verdict(current).reason,

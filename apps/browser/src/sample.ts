@@ -1,6 +1,6 @@
 export const sampleResume = `Maya Chen
 Forward-Deployed AI Engineer
-(415) 555-0194 | maya.chen@example.com
+(415) 555-0194 | maya.chen@email.com | linkedin.com/in/mayachen-ai | github.com/mayachen-ai
 
 Summary
 Applied AI and Forward-Deployed Engineer with 6+ years of experience building production LLM systems, hybrid RAG pipelines, tool-using agents, and automated evaluation harnesses in Python and TypeScript. Skilled at embedding directly with enterprise engineering teams to take prototypes to reliable low-latency production deployments.

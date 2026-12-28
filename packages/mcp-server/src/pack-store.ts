@@ -2,8 +2,20 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { DEFAULT_PACK_CATALOG, LOCALATS_V1_EXECUTION_PROFILE, validatePackCatalog } from "@cognical/localats/catalog";
+import {
+  DEFAULT_PACK_CATALOG,
+  LOCALATS_V1_EXECUTION_PROFILE,
+  LOCALATS_V2_EXECUTION_PROFILE,
+  V2_PACK_CATALOG,
+  validatePackCatalog,
+} from "@cognical/localats/catalog";
 import type { AvailablePack, PackCatalog } from "@cognical/localats/catalog";
+
+const seenPackIds = new Set(V2_PACK_CATALOG.map((item) => item.id));
+export const MCP_PACK_CATALOG: PackCatalog = Object.freeze([
+  ...V2_PACK_CATALOG,
+  ...DEFAULT_PACK_CATALOG.filter((item) => !seenPackIds.has(item.id)),
+]);
 import type { ModelManifest, SessionIdentity } from "@cognical/localats";
 import { httpsBaseUrl } from "./config.js";
 import type { PackStoreConfig } from "./config.js";
@@ -156,7 +168,7 @@ export class ModelPackStore {
   private readonly fetcher: typeof fetch;
 
   constructor(config: PackStoreConfig, {
-    catalog = DEFAULT_PACK_CATALOG, fetcher = globalThis.fetch,
+    catalog = MCP_PACK_CATALOG, fetcher = globalThis.fetch,
   }: { catalog?: PackCatalog; fetcher?: typeof fetch } = {}) {
     validatePackCatalog(catalog);
     this.catalog = structuredClone(catalog);
@@ -173,14 +185,29 @@ export class ModelPackStore {
     const pack = this.catalog.find((item): item is AvailablePack =>
       item.id === packId && item.status === "available" && item.capabilities.runtimes.includes("node-cpu"));
     if (!pack) throw new ToolError("UNSUPPORTED_MODEL");
-    if (pack.manifest.filename !== `${pack.id}.onnx`
-      || !isDeepStrictEqual(pack.executionProfile, LOCALATS_V1_EXECUTION_PROFILE)
-      || pack.capabilities.pipeline.pipelineId !== "tech-en-v1"
-      || pack.capabilities.pipeline.rulesetVersion !== "1.1.3") throw new ToolError("UNSUPPORTED_PIPELINE");
+    const { pipelineId, rulesetVersion } = pack.capabilities.pipeline;
+    const validV1 =
+      pipelineId === "tech-en-v1" && rulesetVersion === "1.1.3"
+      && isDeepStrictEqual(pack.executionProfile, LOCALATS_V1_EXECUTION_PROFILE);
+    const validV2 =
+      pipelineId === "tech-en-v2" && rulesetVersion === "2.0.0"
+      && isDeepStrictEqual(pack.executionProfile, LOCALATS_V2_EXECUTION_PROFILE);
+    if (pack.manifest.filename !== `${pack.id}.onnx` || (!validV1 && !validV2)) {
+      throw new ToolError("UNSUPPORTED_PIPELINE");
+    }
     return pack;
   }
 
   expectedIdentity(packId: string): SessionIdentity { return identityFor(this.pack(packId)); }
+
+  defaultPackId(): string {
+    const candidates = this.catalog
+      .filter((item): item is AvailablePack =>
+        item.status === "available" && item.capabilities.runtimes.includes("node-cpu"))
+      .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+    if (!candidates.length) throw new ToolError("UNSUPPORTED_MODEL");
+    return candidates[0].id;
+  }
 
   private async canonicalRoot(): Promise<string> {
     try {
@@ -207,6 +234,26 @@ export class ModelPackStore {
     } catch (error) {
       if (hasFsCode(error, "ENOENT")) throw new ToolError("MODEL_NOT_INSTALLED");
       throw integrityError();
+    }
+
+    if (this.cacheLocationKind === "custom") {
+      try {
+        const { handle, stat } = await openPackFile(join(directory, MANIFEST_NAME));
+        try {
+          if (stat.size > METADATA_LIMIT) throw integrityError();
+          const raw = await readBounded(handle, METADATA_LIMIT, "MODEL_INTEGRITY_FAILED");
+          const parsed = JSON.parse(raw.toString("utf8")) as { id?: unknown };
+          if (typeof parsed?.id === "string" && parsed.id !== pack.id) {
+            throw new ToolError("MODEL_NOT_INSTALLED");
+          }
+        } finally {
+          await handle.close();
+        }
+      } catch (error) {
+        if (error instanceof ToolError) throw error;
+        if (hasFsCode(error, "ENOENT")) throw new ToolError("MODEL_NOT_INSTALLED");
+        throw integrityError();
+      }
     }
 
     try {

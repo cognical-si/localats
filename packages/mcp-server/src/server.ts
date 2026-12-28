@@ -28,7 +28,7 @@ function toolResult(payload: Record<string, unknown>, isError = false): CallTool
 }
 
 export function createLocalAtsServer(getService: () => Promise<LocalAtsService>) {
-  const server = new McpServer({ name: "localats-mcp", version: "1.1.3" }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: "localats-mcp", version: "2.0.0" }, { capabilities: { tools: {} } });
   let inFlight = 0;
 
   // Use the SDK request handlers so validation failures also use the exact

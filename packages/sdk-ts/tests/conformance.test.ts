@@ -5,12 +5,12 @@ import { ByteLevelBpeTokenizer, createLocalATS, normalizeWithOffsets, resolveMod
 import type { EvidenceSpan, Label, Policy } from "../src/types.js";
 import { parseDateRanges } from "../src/structure/date-parser.js";
 import { parseTimeline } from "../src/structure/timeline.js";
-import { resolveRequirements, trimJob } from "../src/structure/jd-resolver.js";
+import { dropContainedRequirements, resolveRequirements, trimJob } from "../src/structure/jd-resolver.js";
 import type { decodeBio } from "../src/structure/jd-resolver.js";
 import { expandImpliedSkills, matchTechSkills } from "../src/structure/tech-skills.js";
-import { auditCopy } from "../src/guardrails/copy-guard.js";
+import { auditCopy, flaggedCopyHasIndependentEvidence } from "../src/guardrails/copy-guard.js";
 import { scoreCoverage } from "../src/guardrails/scorer.js";
-import { productionScopeRescue, skillGuard } from "../src/guardrails/skill-guard.js";
+import { impliedSkillWorkRescue, productionScopeRescue, skillGuard } from "../src/guardrails/skill-guard.js";
 import { tenureGuard } from "../src/guardrails/tenure-guard.js";
 import { planJobBatches } from "../src/inference/pipeline.js";
 import { planWindows } from "../src/inference/windowing.js";
@@ -18,6 +18,7 @@ import { calibrate } from "../src/inference/calibration.js";
 import { projectEvidence, selectEvidence, mergePredictions } from "../src/inference/evidence.js";
 
 import { calibration, MockReader } from "./helpers/reader.js";
+import type { MockReaderOptions } from "./helpers/reader.js";
 
 const evaluationDate = "2026-12-18";
 interface Case {
@@ -39,9 +40,11 @@ interface Case {
   capacity?: number;
   overlap?: number;
   lineLogits?: number[];
+  nullLogit?: number;
+  reader?: MockReaderOptions;
   skills?: string[];
   ids?: string[];
-  predictions?: { logits: number[]; evidence: EvidenceSpan[] }[];
+  predictions?: { logits: number[]; evidence: EvidenceSpan[]; nullEvidenceProbability?: number }[];
   calibration?: typeof calibration;
   findings?: Parameters<typeof scoreCoverage>[0];
   policy?: Policy;
@@ -83,16 +86,33 @@ async function runCase(row: Case, fixture: Fixture): Promise<unknown> {
       const matched = text ? matchTechSkills(text).map(({ id }) => id) : [];
       return { matched, expanded: expandImpliedSkills(row.ids ?? matched) };
     }
+    case "copy_independence": {
+      const requirements = row.requirements ?? resolveRequirements(job);
+      const evidenceSpans = (row.evidence ?? []).map((quote) => ({
+        quote, charStart: resume.indexOf(quote), charEnd: resume.indexOf(quote) + quote.length,
+        lineNumber: 1, attentionMass: 1, source: "neural" as const,
+      }));
+      const copyAudit = auditCopy(resume, job, requirements, requirements.map(({ reqId }) => ({ reqId, label: "supported", evidenceSpans })));
+      const flagged = new Set(copyAudit.flaggedRequirementIds);
+      return requirements.filter(({ reqId }) => flagged.has(reqId)).map(({ reqId }) => {
+        const independent = flaggedCopyHasIndependentEvidence(evidenceSpans, copyAudit.copiedSpans);
+        return { reqId, label: independent ? "partial" : "not_evidenced",
+          rule: independent ? "jd_copy_cap" : "jd_copy_no_independent_evidence" };
+      });
+    }
+    case "implied_rescue": return impliedSkillWorkRescue(text, resume);
+    case "drop_contained": return dropContainedRequirements(row.requirements ?? []).map(({ reqId }) => reqId);
     case "production_rescue": return productionScopeRescue(text, resume);
     case "normalize_offsets": { const { text: normalized, offsets } = normalizeWithOffsets(text); return { text: normalized, offsets }; }
     case "windows": return planWindows(text, tokenizer.encodeWithOffsets(text), row.capacity!, row.overlap);
     case "evidence": {
       const tokens = tokenizer.encodeWithOffsets(text);
       const logits = tokens.map(({ charStart }) => row.lineLogits![text.slice(0, charStart).split("\n").length - 1]);
-      return selectEvidence(projectEvidence(text, tokens, logits), row.skills ?? []);
+      return selectEvidence(projectEvidence(text, tokens, logits, row.nullLogit), row.skills ?? []);
     }
-    case "merge": return mergePredictions(row.predictions!.map(({ logits, evidence }) => ({
+    case "merge": return mergePredictions(row.predictions!.map(({ logits, evidence, nullEvidenceProbability }) => ({
       ...calibrate(logits, row.calibration ?? calibration), evidence,
+      ...(nullEvidenceProbability !== undefined ? { nullEvidenceProbability } : {}),
     })), row.skills ?? []);
     case "scoring": return scoreCoverage(row.findings!, row.policy, row.coverage);
     case "pack_catalog": return DEFAULT_PACK_CATALOG;
@@ -142,7 +162,7 @@ async function runCase(row: Case, fixture: Fixture): Promise<unknown> {
       }
     }
     case "audit": {
-      const ats = await createLocalATS({ backend: new MockReader(tokenizer) });
+      const ats = await createLocalATS({ backend: new MockReader(tokenizer, row.reader) });
       try { return await ats.audit({ resume, jobDescription: job, evaluationDate }); }
       finally { await ats.dispose(); }
     }

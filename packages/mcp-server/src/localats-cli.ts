@@ -42,7 +42,7 @@ const commands = {
 } as const;
 
 type Command = keyof typeof commands;
-const DEFAULT_PACK = "localats-v1-32m-tech-en";
+const DEFAULT_PACK = "localats-v2-24m-tech-en";
 const help = `Usage: localats <command> [options]
 
   model install [pack-id]  Verify and install a pack in the managed cache.
@@ -118,7 +118,7 @@ async function execute(args: Required<ReturnType<typeof readArgs>>, signal: Abor
   if (command === "model install") {
     const { ModelPackStore } = await import("./pack-store.js");
     const store = new ModelPackStore(operator);
-    const identity = await store.installPack(first ?? DEFAULT_PACK, signal);
+    const identity = await store.installPack(first ?? store.defaultPackId(), signal);
     const result = await store.inspect(signal);
     if (!result.installedModels.some(({ modelId, integrity }) => modelId === identity.modelId && integrity === "verified")) {
       throw new ToolError("MODEL_INTEGRITY_FAILED");

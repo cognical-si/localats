@@ -18,7 +18,7 @@ function identityFor(pack: LoadedPack, options: WorkerOptions, runtime: string):
   const overlap = options.windowOverlapTokens ?? qualified.windowOverlapTokens;
   const policy = options.policy ?? qualified.policy;
   return { modelId: pack.manifest.id, modelVersion: pack.manifest.version, modelSha256: pack.manifest.sha256,
-    tokenizerSha256: pack.tokenizerSha256, executionProfileId: executionProfileId(max, window, overlap, policy), runtime };
+    tokenizerSha256: pack.tokenizerSha256, executionProfileId: executionProfileId(max, window, overlap, policy, pack.manifest.version), runtime };
 }
 interface Resident {
   sdk: LocalATS;
@@ -26,6 +26,7 @@ interface Resident {
   loadId: number;
   requestedRuntime: string;
   pdfWorkerUrl?: string;
+  jdOnlyBioPass?: boolean;
 }
 export interface WorkerLoadResult { identity: SessionIdentity; persisted: boolean }
 interface WorkerBackend extends ReaderBackend {
@@ -61,6 +62,7 @@ export class WorkerSession {
       signal.throwIfAborted();
       const previous = this.resident;
       if (previous?.requestedRuntime === requestedRuntime && previous.pdfWorkerUrl === options.pdfWorkerUrl
+        && previous.jdOnlyBioPass === options.jdOnlyBioPass
         && sameSessionIdentity(previous.identity, identityFor(pack, options, previous.identity.runtime))) {
         previous.loadId = loadId;
         return { identity: previous.identity, persisted: pack.persisted };
@@ -69,7 +71,10 @@ export class WorkerSession {
       await this.releaseResident();
       signal.throwIfAborted();
       const backend = this.create(options.model, options, progress, pack, wasm);
-      const sdk = await createWithBackend(backend, { policy: options.policy, pdfWorkerUrl: options.pdfWorkerUrl, signal });
+      const sdk = await createWithBackend(backend, {
+        policy: options.policy, pdfWorkerUrl: options.pdfWorkerUrl, signal,
+        ...(options.jdOnlyBioPass !== undefined ? { jdOnlyBioPass: options.jdOnlyBioPass } : {}),
+      });
       try {
         signal.throwIfAborted();
         const runtime = backend.getInfo().runtime;
@@ -78,10 +83,11 @@ export class WorkerSession {
         }
         const expected = identityFor(pack, options, runtime);
         const actualProfileId = executionProfileId(backend.maxTokens, backend.windowMaxTokens ?? qualified.windowMaxTokens,
-          backend.windowOverlapTokens ?? qualified.windowOverlapTokens, options.policy ?? qualified.policy);
+          backend.windowOverlapTokens ?? qualified.windowOverlapTokens, options.policy ?? qualified.policy, pack.manifest.version);
         const identity = backend.getSessionIdentity(actualProfileId);
         if (!sameSessionIdentity(expected, identity)) throw new Error("Browser model session identity mismatch");
-        this.resident = { sdk, identity, loadId, requestedRuntime, pdfWorkerUrl: options.pdfWorkerUrl };
+        this.resident = { sdk, identity, loadId, requestedRuntime, pdfWorkerUrl: options.pdfWorkerUrl,
+          jdOnlyBioPass: options.jdOnlyBioPass };
         return { identity, persisted: backend.persisted };
       } catch (error) {
         await this.release(sdk);

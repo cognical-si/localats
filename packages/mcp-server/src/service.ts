@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { serialize } from "node:v8";
 import { normalizeText } from "@cognical/localats";
 import type { AuditReportV1, PreparedDocument } from "@cognical/localats";
-import { assessLanguage, DEFAULT_PACK_CATALOG, resolveModelPack } from "@cognical/localats/catalog";
+import { assessLanguage, executionProfileId, resolveModelPack } from "@cognical/localats/catalog";
 import type { AvailablePack, PackCatalog, ResolveModelPackInput, RoutingDecision } from "@cognical/localats/catalog";
 import type { OperatorConfig } from "./config.js";
 import { projectAuditFull, projectAuditSummary, projectExtractResult, projectRouting, projectTriageRow } from "./disclosure.js";
@@ -10,7 +10,7 @@ import { safeError, ToolError } from "./errors.js";
 import { MAX_BATCH_FILES, MAX_JD_CHARS, MAX_RESUME_CHARS, SafeFileReader } from "./file-broker.js";
 import { LocalAtsEngine } from "./inference-supervisor.js";
 import type { ScoringInput } from "./inference-supervisor.js";
-import { ModelPackStore } from "./pack-store.js";
+import { MCP_PACK_CATALOG, ModelPackStore } from "./pack-store.js";
 import { DocumentParserSupervisor } from "./parser-supervisor.js";
 import { parseAudit, parseExtract, parseTriage } from "./tool-input.js";
 import type { AuditInput, BatchTriageInput, ExtractInput } from "./tool-input.js";
@@ -36,13 +36,14 @@ function rankingOrder(a: Candidate, b: Candidate) {
 
 export function compareCandidates(rows: readonly Candidate[], topK = MAX_BATCH_FILES) {
   const warning = !rows.length ? "NO_SCORED_CANDIDATES"
-    : rows.some(({ score }) => !score.coverageComplete) ? "INCOMPLETE_COVERAGE"
+    : rows.some(({ score }) => !score.coverageComplete || (score.requiredTotal + score.preferredTotal) === 0) ? "INCOMPLETE_COVERAGE"
     : rows.some(({ requirementFingerprint: key }) => key !== rows[0].requirementFingerprint)
       ? "REQUIREMENT_FINGERPRINT_MISMATCH" : undefined;
+  const ordered = [...rows].sort(warning ? (a, b) => a.candidateId.localeCompare(b.candidateId) : rankingOrder);
   return {
     comparable: warning === undefined, rankingSuppressed: warning !== undefined,
     ...(warning && { comparabilityWarning: warning }),
-    candidates: [...rows].sort(warning ? (a, b) => a.candidateId.localeCompare(b.candidateId) : rankingOrder).slice(0, topK),
+    candidates: warning ? ordered : ordered.slice(0, topK),
   };
 }
 
@@ -88,7 +89,7 @@ export class LocalAtsService {
   private readonly engine: LocalAtsEngine;
 
   constructor(operator: OperatorConfig, {
-    catalog = DEFAULT_PACK_CATALOG, parser = new DocumentParserSupervisor(), engine,
+    catalog = MCP_PACK_CATALOG, parser = new DocumentParserSupervisor(), engine,
   }: { catalog?: PackCatalog; parser?: DocumentParserSupervisor; engine?: LocalAtsEngine } = {}) {
     this.operator = { ...operator, offline: true };
     this.catalog = structuredClone(catalog);
@@ -129,8 +130,14 @@ export class LocalAtsService {
     const jobDescription = textOf(await this.readSource(args.job_description, args.job_path, MAX_JD_CHARS, signal));
     const resume = await this.readSource(args.resume_text, args.resume_path, MAX_RESUME_CHARS, signal);
     const { pack, routing } = route(this.catalog, args, jobDescription, textOf(resume));
-    const report = await this.score(pack.id, { resume, jobDescription, evaluationDate, policy: args.policy ?? "strict" }, signal);
-    const session = this.store.expectedIdentity(pack.id);
+    const effectivePolicy = args.policy ?? "strict";
+    const report = await this.score(pack.id, { resume, jobDescription, evaluationDate, policy: effectivePolicy }, signal);
+    const baseSession = this.store.expectedIdentity(pack.id);
+    const profile = pack.executionProfile;
+    const session = effectivePolicy === profile.policy ? baseSession : {
+      ...baseSession,
+      executionProfileId: executionProfileId(profile.maxTokens, profile.windowMaxTokens, profile.windowOverlapTokens, effectivePolicy, pack.version),
+    };
     return args.include_quotes ? projectAuditFull(report, routing, session, this.operator, args)
       : projectAuditSummary(report, routing, session);
   }

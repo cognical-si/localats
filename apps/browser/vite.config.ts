@@ -22,11 +22,11 @@ const headers = Object.fromEntries(
 const serveLocalAssets: Plugin = {
   name: "localats-local-assets",
   configureServer(server) {
-    // Preview the page-not-found game for app routes during development.
+    // As on the live host: /play/ and any address the app does not have show the page-not-found game.
     server.middlewares.use((req, _res, next) => {
       const path = req.url?.split("?")[0] ?? "/";
-      const page = req.headers.accept?.includes("text/html");
-      if (page && path !== "/" && !path.startsWith("/@") && !path.includes(".")) req.url = "/404.html";
+      const page = req.headers.accept?.includes("text/html") && !/^\/(?:@|index\.html$|$)/.test(path) && !path.includes(".");
+      if (page) req.url = "/404.html";
       next();
     });
     server.middlewares.use("/runtime/1.22.0", (req, res, next) => {
@@ -55,17 +55,20 @@ self.addEventListener("activate", (event) => event.waitUntil((async () => {
 
 function mountModel(server: { middlewares: ViteDevServer["middlewares"] }) {
   if (!hasLocalModelDir) return;
-  server.middlewares.use("/model", (req, res, next) => {
+  const serve = (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
     const name = req.url?.split("?")[0].slice(1);
-    if (!name || !/^(?:model_manifest\.json|tokenizer\.json|localats-v1-32m-tech-en\.onnx)$/.test(name)) return next();
+    if (!name || !/^(?:model_manifest\.json|tokenizer\.json|localats-v[12]-[a-z0-9-]+\.onnx)$/.test(name)) return next();
     const file = join(localModelDir, name);
     const size = statSync(file, { throwIfNoEntry: false })?.size;
     if (!size) return next();
     res.setHeader("Content-Type", name.endsWith(".onnx") ? "application/octet-stream" : "application/json");
     res.setHeader("Content-Length", size);
+    res.setHeader("Cache-Control", "no-store");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     createReadStream(file).pipe(res);
-  });
+  };
+  server.middlewares.use("/model/localats-v2-24m-tech-en", serve);
+  server.middlewares.use("/model", serve);
 }
 
 const csp = headers["Content-Security-Policy"];
@@ -75,7 +78,7 @@ export default defineConfig(({ command, isPreview }) => {
   // The dev server fetches it for the page through its own origin instead; the SDK still checks every byte against
   // the pinned SHA-256. Builds keep the published URL.
   const proxied = command === "serve" && !isPreview && !process.env.VITE_LOCALATS_MODEL_BASE_URL && !hasLocalModelDir;
-  const modelBase = process.env.VITE_LOCALATS_MODEL_BASE_URL || (hasLocalModelDir || proxied ? "/model" : "");
+  const modelBase = process.env.VITE_LOCALATS_MODEL_BASE_URL || (hasLocalModelDir ? "/model/localats-v2-24m-tech-en" : proxied ? "/model" : "");
   return {
     envDir: false,
     define: {
@@ -93,7 +96,7 @@ export default defineConfig(({ command, isPreview }) => {
       fs: { allow: [repoRoot] },
       headers: { ...headers, "Content-Security-Policy": csp.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'") },
       proxy: proxied ? {
-        "/model": { target: modelHost, changeOrigin: true, rewrite: (path) => path.replace(/^\/model/, "/localats-v1-32m-tech-en") },
+        "/model": { target: modelHost, changeOrigin: true, rewrite: (path) => path.replace(/^\/model/, "/localats-v2-24m-tech-en") },
       } : undefined,
     },
     preview: { headers },

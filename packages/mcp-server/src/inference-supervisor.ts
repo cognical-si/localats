@@ -1,12 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AuditInput, AuditReportV1, PreparedDocument, SessionIdentity } from "@cognical/localats";
-import { DEFAULT_PACK_CATALOG } from "@cognical/localats/catalog";
 import type { PackCatalog } from "@cognical/localats/catalog";
 import { IsolatedChild } from "./child-process.js";
 import type { OperatorConfig, PackStoreConfig } from "./config.js";
 import { safeError, ToolError } from "./errors.js";
 import { MAX_JD_CHARS, MAX_RESUME_CHARS } from "./file-broker.js";
-import { ModelPackStore } from "./pack-store.js";
+import { MCP_PACK_CATALOG, ModelPackStore } from "./pack-store.js";
 
 export const INFERENCE_LIMITS = Object.freeze({
   requestBytes: 2 * 1024 * 1024,
@@ -51,7 +50,7 @@ export class LocalAtsEngine {
   private identity: SessionIdentity | null = null;
 
   constructor(config: PackStoreConfig & Pick<OperatorConfig, "ortThreads">, {
-    catalog = DEFAULT_PACK_CATALOG, timeoutMs = INFERENCE_LIMITS.timeoutMs,
+    catalog = MCP_PACK_CATALOG, timeoutMs = INFERENCE_LIMITS.timeoutMs,
     worker = new URL("./inference-worker.js", import.meta.url),
   }: { catalog?: PackCatalog; timeoutMs?: number; worker?: URL } = {}) {
     validateOrtThreads(config.ortThreads);

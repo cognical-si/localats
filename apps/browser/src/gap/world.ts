@@ -25,7 +25,7 @@ export interface Line { text: string; x: number; y: number; width: number; words
 export interface Gap { reason: string; months: number; x: number; width: number; y: number; cleared: boolean }
 export interface Skill { text: string; x: number; y: number; width: number; takenAt?: number }
 export type Cause = { kind: "gap"; reason: string } | { kind: "buzzword"; word: string } | { kind: "retired" };
-export type GameEvent = "jump" | "land" | "launch" | "year" | "over";
+export type GameEvent = "jump" | "land" | "crack" | "launch" | "float" | "skill" | "year" | "over";
 export type Measure = (text: string) => number;
 
 export const physics = {
@@ -162,7 +162,8 @@ export class World {
     word.litTo = Math.max(word.litTo, at);
     if (word.touchedAt !== undefined) return;
     word.touchedAt = this.time;
-    if (word.kind === "remote") this.floating = physics.floatFor;
+    if (word.kind === "buzzword") this.events.push("crack");
+    if (word.kind === "remote") { this.floating = physics.floatFor; this.events.push("float"); }
     if (word.kind === "promoted") { this.#leap(physics.launch, "launch"); this.#launched = true; }
   }
 
@@ -218,6 +219,7 @@ export class World {
       if (this.y > skill.y + .8 || this.y + 1.3 < skill.y - .1) continue;
       skill.takenAt = this.time;
       this.learned.push(skill.text);
+      this.events.push("skill");
     }
   }
 

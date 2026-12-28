@@ -4,6 +4,7 @@ import { hourAt } from "./day";
 import { readPalette } from "./palette";
 import { poster } from "./poster";
 import { Scene, type Mode } from "./scene";
+import { Sound } from "./sound";
 import { Stage } from "./stage";
 import { World } from "./world";
 
@@ -16,6 +17,7 @@ const jumpKeys = new Set(["Space", "ArrowUp", "KeyW"]);
 class Game {
   readonly #stage: Stage;
   readonly #scene: Scene;
+  readonly #sound = new Sound();
   readonly #firstYear = new Date().getFullYear();
   readonly #part;
   #world: World;
@@ -32,9 +34,8 @@ class Game {
 
   constructor(private readonly room: HTMLElement) {
     this.#part = <T extends HTMLElement>(name: string) => room.querySelector<T>(`[data-gap-${name}]`)!;
-    const palette = readPalette(room);
-    this.#stage = new Stage(this.#part<HTMLCanvasElement>("canvas"), palette);
-    this.#scene = new Scene(this.#part<HTMLCanvasElement>("sky"), this.#stage.font, palette);
+    this.#stage = new Stage(this.#part<HTMLCanvasElement>("canvas"), readPalette(room));
+    this.#scene = new Scene(this.#part<HTMLCanvasElement>("sky"), this.#stage.font, readPalette(room));
     this.#resize();
     this.#world = this.#newWorld();
     this.#listen();
@@ -64,7 +65,7 @@ class Game {
 
   #newWorld() { return new World(this.#stage.measure, this.#stage.ahead); }
 
-  #state(state: Mode) {
+  #state(state: "ready" | "running" | "paused" | "over") {
     this.room.dataset.state = state;
     this.#part("intro").inert = state !== "ready";
     this.#part("result").inert = state !== "over";
@@ -76,7 +77,6 @@ class Game {
     this.#state("running");
     this.#part("title").textContent = titleFor(0);
     this.#part("status").textContent = "";
-    this.#part("export-status").hidden = true;
     (document.activeElement as HTMLElement | null)?.blur();
     this.room.scrollIntoView({ block: "nearest" });
   }
@@ -93,6 +93,13 @@ class Game {
     this.#part("play").addEventListener("click", () => this.#start());
     this.#part("again").addEventListener("click", () => this.#start());
     this.#part("save").addEventListener("click", () => void this.#save());
+    this.#part("sound").addEventListener("click", ({ currentTarget }) => {
+      const button = currentTarget as HTMLButtonElement;
+      const on = this.#sound.toggle();
+      button.setAttribute("aria-pressed", String(on));
+      button.textContent = on ? "Sound on" : "Sound off";
+      button.blur();
+    });
     canvas.addEventListener("pointerdown", (event) => {
       if (event.button) return;
       event.preventDefault();
@@ -106,12 +113,12 @@ class Game {
     for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => this.#world.release());
     addEventListener("keydown", (event) => {
       const state = this.room.dataset.state;
-      if (!this.#visible || state === "over") return;
       if (event.code === "Escape") return this.#pause();
       if (!jumpKeys.has(event.code) || event.metaKey || event.ctrlKey || event.altKey) return;
       /* A focused link or button keeps its own keys. */
-      if (event.target instanceof Element && event.target.closest("a, button, input, select, textarea, [popover]")) return;
+      if ((event.target as Element).closest?.("a, button, input, select, textarea, [popover]")) return;
       if (state === "ready" && event.code !== "Space") return;
+      if (state === "over") { if (event.code === "Space") event.preventDefault(); return; }
       event.preventDefault();
       if (event.repeat) return;
       if (state === "ready") this.#start();
@@ -151,6 +158,7 @@ class Game {
       for (; this.#spare >= tick; this.#spare -= tick) this.#world.step(tick);
       for (const event of this.#world.events.splice(0)) {
         this.#stage.react(this.#world, event);
+        this.#sound.play(event);
         if (event === "land" || event === "launch") this.#scene.pulse(this.#stage.anchor, event === "land" ? .7 : 1.1);
         if (event === "year") this.#part("title").textContent = titleFor(this.#world.years);
         if (event === "over") this.#overAt = now;
@@ -190,30 +198,14 @@ class Game {
     this.#resize();
     fill("status", `${career.heading} ${career.soft} ${career.title}, ${career.length}. ${career.advice}`);
     /* Wait out the last panicked presses before a key can start another run. */
-    setTimeout(() => {
-      if (this.room.dataset.state === "over" && this.#visible && document.activeElement === document.body) {
-        this.#part("again").focus({ preventScroll: true });
-      }
-    }, 700);
+    setTimeout(() => { if (this.room.dataset.state === "over") this.#part("again").focus({ preventScroll: true }); }, 700);
   }
 
   async #save() {
     if (!this.#career) return;
-    const save = this.#part<HTMLButtonElement>("save");
-    const status = this.#part("export-status");
-    save.disabled = true;
-    status.hidden = true;
-    try {
-      const image = await poster(this.#career, this.#stage.font, getComputedStyle(this.#part("role-label")).fontFamily, this.#scene.palette);
-      const url = URL.createObjectURL(image);
-      Object.assign(document.createElement("a"), { href: url, download: "my-career-mind-the-gap.png" }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch {
-      status.textContent = "Couldn’t save the résumé image. Try again.";
-      status.hidden = false;
-    } finally {
-      save.disabled = false;
-    }
+    const url = URL.createObjectURL(await poster(this.#career, this.#stage.font, getComputedStyle(this.#part("role-label")).fontFamily, this.#scene.palette));
+    Object.assign(document.createElement("a"), { href: url, download: "my-career-mind-the-gap.png" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 }
 

@@ -12,17 +12,16 @@
   <link rel="canonical" href="https://app.localats.com/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="LocalATS">
-  <meta property="og:title" content="Résumé checker | LocalATS">
-  <meta property="og:description" content="Check a tech résumé against a job description on your device. Nothing is uploaded.">
   <meta property="og:url" content="https://app.localats.com/">
-  <meta property="og:image" content="https://app.localats.com/social-preview.png">
-  <meta property="og:image:type" content="image/png">
-  <meta property="og:image:width" content="2560">
-  <meta property="og:image:height" content="1280">
-  <meta property="og:image:alt" content="LocalATS compares a résumé to a job description and shows the evidence in a sample match report.">
+  <meta property="og:title" content="LocalATS résumé checker">
+  <meta property="og:description" content="See how your résumé matches the job, line by line. Fully local, free and no sign-up.">
+  <meta property="og:image" content="https://app.localats.com/og.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="LocalATS: See how your résumé matches the job, line by line.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="author" type="text/plain" href="/humans.txt">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/src/ui/app.css">
   <link rel="manifest" href="/manifest.webmanifest">
@@ -53,7 +52,7 @@
       <button type="button" class="model-chip" id="model-button" popovertarget="model-panel" aria-haspopup="dialog" data-tip data-shortcut="model">
         <i class="chip-ring" aria-hidden="true"></i>
         <span class="chip-label" data-ui="modelChip">English · Tech</span>
-        <span class="chip-size" aria-hidden="true" data-ui="modelSizeShort">46 MB</span>
+        <span class="chip-size" aria-hidden="true" data-ui="modelSizeShort">37.07 MB</span>
         <span class="sr-only" data-ui="modelDetails">Model details</span>
         <svg class="icon chevron" aria-hidden="true"><use href="/icons.svg#down"></use></svg>
       </button>
@@ -190,11 +189,11 @@
               <p data-ui="how"></p>
               <p data-ui="credit"></p>
               <p id="audit-limitations" data-ui="limitations"></p>
-              <a class="spec-link" href="#benchmarks"><span data-ui="benchmarksReport">How accurate is the model?</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow"></use></svg></a>
+              <a class="spec-link" href="https://localats.com/benchmarks/" data-site-link target="_blank" rel="noopener noreferrer"><span data-ui="benchmarksReport">How accurate is the model?</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#external"></use></svg></a>
             </div>
           </details>
           <p class="feedback">
-            <a id="feedback-link" class="text-link" href="mailto:hello@localats.com" target="_blank" rel="noopener">Share feedback</a>
+            <a id="feedback-link" class="text-link" href="mailto:feedback@localats.com" target="_blank" rel="noopener">Share feedback</a>
             <span data-ui="feedbackNote">Opens your email app with a blank template. No résumé or job text is attached or sent.</span>
           </p>
         </div>
@@ -217,21 +216,19 @@
     <div id="footer-menu" class="status-group end footer-menu" popover>
       <nav class="footer-links" aria-label="LocalATS links">
         <a href="#model" data-ui="aboutLink">About</a>
+        <a href="https://localats.com/benchmarks/" data-site-link target="_blank" rel="noopener noreferrer" data-ui="benchmarksLink">Benchmarks</a>
         <a href="#privacy" data-ui="privacyLink">Privacy</a>
         <a href="#notices" data-ui="noticesLink">Notices</a>
         <a href="#faq" data-ui="faqLink">FAQ</a>
         <a href="#shortcuts" class="shortcuts-link" data-shortcut="help"><span data-ui="shortcuts">Shortcuts</span><kbd data-shortcut="help" aria-hidden="true"></kbd></a>
       </nav>
-      <span class="copyright">
-        © <span id="copyright-year">2026</span>
-        <a href="https://cognical.si/" target="_blank" rel="noopener noreferrer">Cognical Labs</a>
-      </span>
+      <span class="copyright">© <span id="copyright-year">2026</span> Cognical Labs</span>
     </div>
   </footer>
 
   <div id="model-panel" popover role="dialog" aria-labelledby="model-title">
-    <header class="panel-head"><h2 id="model-title" data-ui="modelTitle">LocalATS model</h2><span class="tag" data-ui="previewTag">Available</span></header>
-    <p class="model-figure" id="model-size" data-model="size" data-ui="modelSizeValue">46.29 MB</p>
+    <header class="panel-head"><h2 id="model-title" data-ui="modelTitle">localats-v2-24m-tech-en</h2><span class="tag" data-ui="previewTag">v2 · &lt; 40 MB</span></header>
+    <p class="model-figure" id="model-size" data-model="size" data-ui="modelSizeValue">37.07 MB</p>
     <p class="model-summary" data-ui="modelSummary">A private AI that matches each job requirement to the evidence in your résumé. It runs entirely on this device.</p>
     <dl class="model-specs">
       <div><dt data-ui="modelLanguage">Language</dt><dd data-ui="modelLanguageValue">English</dd></div>
@@ -240,7 +237,7 @@
       <div><dt data-ui="modelRuntime">Runtime</dt><dd id="model-runtime" data-model="runtime"></dd></div>
     </dl>
     <div class="model-state">
-      <p data-ui="previewNote">The model runs in your browser. Without it, a local rule-based preview checks skills, dates and copied text.</p>
+      <p data-ui="previewNote">The model runs in your browser. It downloads once, then stays on this device for later checks.</p>
       <div id="registry-status"><span id="pack-status" role="status"></span><button type="button" class="button" id="download-model" hidden>Download pack</button></div>
       <div class="pack-progress" aria-hidden="true"><span class="load-meter"><i></i></span><span id="pack-detail"></span></div>
     </div>
@@ -279,10 +276,10 @@
     <div class="sheet-body" tabindex="-1">
       <article class="sheet-page" data-panel="model" aria-labelledby="model-heading">
         <header class="page-head">
-          <h2 id="model-heading" data-ui="modelTitle">LocalATS model</h2>
+          <h2 id="model-heading" data-ui="modelTitle">localats-v2-24m-tech-en</h2>
           <p class="lede" data-ui="modelLede"></p>
         </header>
-        <p class="hero-figure"><span data-model="size" data-ui="modelSizeValue">46.29 MB</span><small data-ui="modelSizeCaption">ONNX model file</small></p>
+        <p class="hero-figure"><span data-model="size" data-ui="modelSizeValue">37.07 MB</span><small data-ui="modelSizeCaption">ONNX model file</small></p>
         <dl class="specs">
           <div><dt data-ui="modelLanguage">Language</dt><dd data-ui="modelLanguageValue">English</dd></div>
           <div><dt data-ui="modelDomain">Domain</dt><dd data-ui="modelDomainValue">Technology roles</dd></div>
@@ -347,7 +344,7 @@
             <p class="faq-answer" data-ui="faqA5"></p>
           </details>
         </div>
-        <p class="faq-foot"><a class="spec-link" href="#benchmarks"><span data-ui="faqBenchmarks">Read the benchmarks</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow"></use></svg></a></p>
+        <p class="faq-foot"><a class="spec-link" href="https://localats.com/benchmarks/" data-site-link target="_blank" rel="noopener noreferrer"><span data-ui="faqBenchmarks">Read the benchmarks</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#external"></use></svg></a></p>
       </article>
       <article class="sheet-page" data-panel="shortcuts" aria-labelledby="shortcuts-heading" hidden>
         <header class="page-head">
@@ -400,26 +397,6 @@
           <p class="body" data-ui="weightsBody"></p>
         </section>
         <p class="colophon"><span data-ui="madeBy">LocalATS is made by Cognical Labs.</span> © <span data-year>2026</span></p>
-      </article>
-    </div>
-  </dialog>
-  <dialog id="benchmarks-dialog" class="sheet fullscreen" aria-labelledby="benchmarks-heading" closedby="any">
-    <header class="sheet-head">
-      <span class="sheet-brand"><svg class="icon" aria-hidden="true"><use href="/icons.svg#brand"></use></svg>LocalATS<span class="sheet-crumb" aria-hidden="true">/</span><span class="sheet-section-name" data-ui="benchmarksTitle">Benchmarks</span></span>
-      <div class="sheet-head-actions">
-        <a class="text-button sheet-github" href="https://github.com/cognical-si/localats" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="/icons.svg#github"></use></svg><span data-ui="githubLabel">GitHub</span></a>
-        <form method="dialog"><button class="sheet-close" aria-keyshortcuts="Escape"><kbd aria-hidden="true">Esc</kbd><svg class="icon" aria-hidden="true"><use href="/icons.svg#close"></use></svg><span class="sr-only" data-ui="close">Close</span></button></form>
-      </div>
-    </header>
-    <div class="sheet-body" tabindex="-1">
-      <article class="sheet-page" data-panel="benchmarks">
-        <header class="page-head">
-          <h2 id="benchmarks-heading" data-ui="benchmarksTitle">Benchmarks</h2>
-          <p class="lede" data-ui="benchmarksLede">See how LocalATS was tested and what the results cover.</p>
-        </header>
-        <p class="faq-foot">
-          <a class="spec-link" href="https://localats.com/benchmarks/" target="_blank" rel="noopener noreferrer"><span data-ui="faqBenchmarks">Read the benchmarks</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow"></use></svg></a>
-        </p>
       </article>
     </div>
   </dialog>

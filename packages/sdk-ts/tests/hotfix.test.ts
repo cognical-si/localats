@@ -66,4 +66,18 @@ describe("v1.1.1 normalized anchoring", () => {
     expect(productionScopeRescue("Production ownership of Python and Kubernetes.",
       "Experience:\n- Deployed Python services in production.")).toBe(false);
   });
+
+  it("rescues OR-alternative production requirements when one alternative is absent from work", () => {
+    const kafkaOnly = "Experience:\n- Deployed Kafka event pipelines in production serving 200k daily users.";
+    expect(productionScopeRescue("Production experience with Kafka or Rabbit MQ.", kafkaOnly)).toBe(true);
+    expect(productionScopeRescue("Production experience with Kafka and Rabbit MQ.", kafkaOnly)).toBe(false);
+    expect(productionScopeRescue("Production experience with Kafka or Rabbit MQ.",
+      "Experience:\n- Deployed Python services in production serving 200k daily users.")).toBe(false);
+    expect(productionScopeRescue("Production experience with Java 21 or Python.",
+      "Experience:\n- Maintained Java 17 services in production.\n- Deployed Python services in production.")).toBe(true);
+    expect(productionScopeRescue("Production experience with Java 21 or Go.",
+      "Experience:\n- Maintained Java 17 services in production.\n- Deployed Python services in production.")).toBe(false);
+    expect(productionScopeRescue("Production experience with Kafka or Rabbit MQ.",
+      "Skills: Kafka, Rabbit MQ")).toBe(false);
+  });
 });

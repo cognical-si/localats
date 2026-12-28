@@ -1,24 +1,52 @@
+import type { ModelLoader } from "../engine/model-loader.js";
+import { offlinePackVerified } from "../engine/model-session.js";
 import { text } from "../i18n";
 
-/** Registers the offline service worker and keeps the status bar's connection line current. The model line beside
- * it belongs to the model status. */
-export function startRuntimeStatus() {
+/** Registers the offline service worker and keeps the status bar's connection line current.
+ * Neural offline readiness requires both the service worker cache and a verified complete cached pack + runtime. */
+export function startRuntimeStatus(models?: ModelLoader) {
   const offline = document.querySelector<HTMLElement>("#offline-status")!;
-  let ready = false;
+  let swReady = false;
   let failed = false;
-  function connection() {
+  let modelSaved = models ? models.current.kind === "ready" && models.current.saved : false;
+  let verifiedOffline = false;
+  let verifySeq = 0;
+
+  function render() {
+    const ready = swReady && modelSaved && verifiedOffline;
     offline.classList.toggle("ready", ready && navigator.onLine);
     offline.textContent = !navigator.onLine ? text("offline")
       : ready ? text("ready") : failed ? text("offlineUnavailable")
       : import.meta.env.PROD ? text("preparing") : "";
   }
-  window.addEventListener("online", connection);
-  window.addEventListener("offline", connection);
-  connection();
+
+  function refresh() {
+    const seq = ++verifySeq;
+    if (!swReady || !modelSaved) {
+      verifiedOffline = false;
+      render();
+      return;
+    }
+    render();
+    void offlinePackVerified().then((ok) => {
+      if (seq !== verifySeq) return;
+      verifiedOffline = ok;
+      render();
+    });
+  }
+
+  models?.subscribe((phase) => {
+    modelSaved = phase.kind === "ready" && phase.saved;
+    refresh();
+  });
+
+  window.addEventListener("online", render);
+  window.addEventListener("offline", render);
+  refresh();
   if (import.meta.env.PROD && "serviceWorker" in navigator) {
     if (navigator.serviceWorker.controller) {
-      ready = true;
-      connection();
+      swReady = true;
+      refresh();
       return;
     }
     void navigator.serviceWorker.register("/sw.js", { updateViaCache: "all" }).then(async (registration) => {
@@ -26,12 +54,12 @@ export function startRuntimeStatus() {
       worker?.addEventListener("statechange", () => {
         if (worker.state === "redundant" && !registration.active) {
           failed = true;
-          connection();
+          render();
         }
       });
       await navigator.serviceWorker.ready;
-      ready = true;
-      connection();
-    }).catch(() => { failed = true; connection(); });
+      swReady = true;
+      refresh();
+    }).catch(() => { failed = true; render(); });
   }
 }

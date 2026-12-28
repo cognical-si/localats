@@ -8,7 +8,7 @@ import {
 import type { TechSkill } from "../src/structure/tech-skills.js";
 
 const skills = JSON.parse(
-  readFileSync(new URL("../src/structure/tech-skills.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../sdk-rs/data/tech-skills.json", import.meta.url), "utf8"),
 ) as TechSkill[];
 
 const hierarchyCases: Array<[string, string, string, string]> = [

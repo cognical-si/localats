@@ -1,4 +1,4 @@
-import { auditWindowTokens, cachedModel } from "../engine/model-session.js";
+import { auditWindowTokens, modelBytes } from "../engine/model-session.js";
 import { formatNumber, formatSize, text } from "../i18n";
 import { anchor } from "./anchor";
 
@@ -13,8 +13,7 @@ export async function setupModelPanel() {
   const invoker = document.querySelector<HTMLButtonElement>("#model-button")!;
   anchor(panel, invoker, "end");
 
-  const manifest = await cachedModel();
   fill("context", `${formatNumber(auditWindowTokens)} ${text("tokens")}`);
   fill("runtime", `WASM · ${text("modelRuntimeValue")}`);
-  if (manifest) fill("size", formatSize(manifest.bytes));
+  fill("size", formatSize(modelBytes));
 }

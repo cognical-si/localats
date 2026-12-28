@@ -32,7 +32,11 @@ it("returns no ranking for an empty, incomplete, or divergent basis", () => {
   });
   const incomplete = candidate(2, { coverageComplete: false });
   expect(compareCandidates([incomplete, row], 1)).toEqual({
-    comparable: false, rankingSuppressed: true, comparabilityWarning: "INCOMPLETE_COVERAGE", candidates: [row],
+    comparable: false, rankingSuppressed: true, comparabilityWarning: "INCOMPLETE_COVERAGE", candidates: [row, incomplete],
+  });
+  const emptyBasis = candidate(3, { requiredTotal: 0, requiredSupported: 0, preferredTotal: 0, preferredSupported: 0 });
+  expect(compareCandidates([emptyBasis, row], 1)).toEqual({
+    comparable: false, rankingSuppressed: true, comparabilityWarning: "INCOMPLETE_COVERAGE", candidates: [row, emptyBasis],
   });
   const divergent = candidate(2, {}, "b");
   expect(compareCandidates([divergent, row])).toEqual({

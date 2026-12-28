@@ -59,6 +59,6 @@ export async function poster(career: Career, font: string, mono: string, palette
   text(career.soft, (width - whole) / 2 + first, 812, style, soft);
   text(career.advice, width / 2, 858, `400 24px ${font}`, soft, "center");
   text("Mind the Gap", 64, height - 52, `600 26px ${font}`, ink);
-  text("app.localats.com/play/", width - 64, height - 52, `500 20px ${mono}`, soft, "right");
+  text("app.localats.com/play", width - 64, height - 52, `500 20px ${mono}`, soft, "right");
   return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("The résumé could not be drawn.")), "image/png"));
 }

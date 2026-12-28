@@ -105,14 +105,11 @@ export class Sky {
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
       gl.attachShader(program, shader);
-      gl.deleteShader(shader);
     }
-    gl.bindAttribLocation(program, 0, "p");
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
       /* The game is played on another canvas, so it carries on over the plain page. */
       console.error(`The scene could not be drawn: ${gl.getAttachedShaders(program)!.map((shader) => gl.getShaderInfoLog(shader)).join(" ")}`);
-      gl.deleteProgram(program);
       this.#program = undefined;
       return;
     }
@@ -120,7 +117,8 @@ export class Sky {
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindAttribLocation(program, 0, "p");
+    gl.vertexAttribPointer(gl.getAttribLocation(program, "p"), 2, gl.FLOAT, false, 0, 0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     this.#places.clear();
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());

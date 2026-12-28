@@ -18,10 +18,11 @@ function options(label: string): WorkerOptions {
 const A = options("a");
 const B = options("b");
 
-function harness() {
+function harness(options: { capable?: boolean } = {}) {
   const events: string[] = [];
   const gates = new Map<string, Promise<void>>();
   const auditGates = new Map<string, Promise<void>>();
+  const requests: ReaderInput[] = [];
   let active = 0;
   const marker = (id: string) => id.split("-").at(-1)!;
   const prepare = async (model: WorkerOptions["model"]) => ({
@@ -34,6 +35,7 @@ function harness() {
     const id = marker(selected.id);
     class Backend extends MockReader {
       override readonly maxTokens = 4096;
+      readonly jdOnlyBio = options.capable === true;
       persisted = true;
       private active = false;
       override async load() {
@@ -63,12 +65,13 @@ function harness() {
         await auditGates.get(id);
         this.getInfo();
         events.push(`score:${id}`);
+        requests.push(request);
         return super.score(request);
       }
     }
     return new Backend(tokenizer);
   });
-  return { session, events, gates, auditGates,
+  return { session, events, gates, auditGates, requests,
     load: (id: number, options: WorkerOptions, signal = new AbortController().signal) => session.load(id, options, signal) };
 }
 
@@ -144,6 +147,30 @@ it("rejects B audits after a failed B initialization and permits recovery", asyn
   await audit;
   await load(3, A);
   expect(events).toEqual(["load:a", "dispose:a", "load:b", "load:a"]);
+  await session.dispose();
+});
+
+it("reloads the resident session when load-time jdOnlyBioPass changes", async () => {
+  const { session, load, events, requests } = harness({ capable: true });
+  await load(1, { ...A, jdOnlyBioPass: false });
+  await load(2, { ...A, jdOnlyBioPass: false });
+  expect(events).toEqual(["load:a"]);
+  await session.audit(2, input, undefined);
+  expect(requests).toHaveLength(2);
+  expect(requests.every((request) => request.membership.length > 0)).toBe(true);
+  requests.length = 0;
+  events.length = 0;
+  await load(3, { ...A, jdOnlyBioPass: true });
+  expect(events).toEqual(["dispose:a", "load:a"]);
+  await load(4, { ...A, jdOnlyBioPass: true });
+  expect(events).toEqual(["dispose:a", "load:a"]);
+  await session.audit(4, input, undefined);
+  expect(requests).toHaveLength(2);
+  expect(requests[0].membership).toEqual([]);
+  expect(requests[1].membership.length).toBeGreaterThan(0);
+  events.length = 0;
+  await load(5, A);
+  expect(events).toEqual(["dispose:a", "load:a"]);
   await session.dispose();
 });
 

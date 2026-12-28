@@ -1,8 +1,16 @@
 import { PackLoadError } from "@cognical/localats/browser";
-import { resolveModelPack } from "@cognical/localats/catalog";
-import type { RoutingDecision } from "@cognical/localats/catalog";
+import { resolveModelPack, V2_PACK_CATALOG } from "@cognical/localats/catalog";
+import type { AvailablePack, RoutingDecision } from "@cognical/localats/catalog";
 import type { AuditReportV1 } from "@cognical/localats";
 import type { AuditInput, PreviewReport } from "./inference-adapter.js";
+
+const browserPack = V2_PACK_CATALOG.find((item): item is AvailablePack =>
+  item.status === "available" && item.capabilities.runtimes.includes("browser-wasm"))!;
+const BROWSER_PACK_CATALOG = [
+  browserPack,
+  ...V2_PACK_CATALOG.filter((item) => item.status === "planned"),
+] as const;
+const browserPackDownloadBytes = browserPack.manifest.bytes + browserPack.tokenizerBytes;
 
 export const emptyInput = { type: "object", properties: {}, additionalProperties: false } as const;
 const language = "^(?:auto|[a-z]{2})$";
@@ -35,7 +43,7 @@ function error(code: keyof typeof messages) {
   return {
     schemaVersion: "localats.tool.error.v1" as const, code, message: messages[code],
     retryable: code === "MODEL_NOT_READY" || code === "QUEUE_SATURATED",
-    ...(code === "MODEL_NOT_READY" ? { action: messages.MODEL_NOT_READY, downloadBytes: 49_875_350 } : {}),
+    ...(code === "MODEL_NOT_READY" ? { action: messages.MODEL_NOT_READY, downloadBytes: browserPackDownloadBytes } : {}),
   };
 }
 
@@ -164,18 +172,26 @@ export class AuditController {
     const audit = this.begin("agent");
     try {
       const { resume_text, job_description, evaluation_date, ...selectors } = parsed;
-      const resolution = resolveModelPack({ jdText: job_description, resumeText: resume_text, ...selectors, runtime: "browser-wasm" });
+      const resolution = resolveModelPack({ jdText: job_description, resumeText: resume_text, ...selectors, runtime: "browser-wasm", catalog: BROWSER_PACK_CATALOG });
       if (!resolution.ok) {
         this.setState("error");
         return { schemaVersion: "localats.tool.error.v1" as const, retryable: false, ...resolution.error };
       }
       audit.routing = resolution.routing;
       audit.executionProfileId = resolution.pack.executionProfile.id;
+      const todayLocal = () => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      };
       await this.evaluate(audit, {
         resume: resume_text, jobDescription: job_description,
-        evaluationDate: evaluation_date ?? new Date().toISOString().slice(0, 10),
+        evaluationDate: evaluation_date ?? todayLocal(),
       }, signal);
-      if (this.current !== audit || !audit.canonicalReport || audit.canonicalReport.model.runtime !== "wasm") {
+      const model = audit.canonicalReport?.model;
+      const matchesPack = model?.id === resolution.pack.id && model.version === resolution.pack.version
+        && (model.sha256 === undefined || model.sha256 === resolution.pack.manifest.sha256)
+        && model.runtime === "wasm";
+      if (this.current !== audit || !audit.canonicalReport || !matchesPack) {
         return error(this.current !== audit ? "CANCELLED" : "MODEL_INTEGRITY_FAILED");
       }
       audit.agentHandle = crypto.randomUUID();

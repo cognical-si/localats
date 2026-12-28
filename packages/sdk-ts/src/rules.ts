@@ -5,3 +5,4 @@ export { auditCopy } from "./guardrails/copy-guard.js";
 export { minimumYears, tenureGuard } from "./guardrails/tenure-guard.js";
 export { productionScopeRescue, skillGuard } from "./guardrails/skill-guard.js";
 export { NECESSITY_WEIGHTS, requirementPoints, scoreCoverage } from "./guardrails/scorer.js";
+export { auditPreview } from "./inference/pipeline.js";

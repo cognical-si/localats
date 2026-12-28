@@ -5,7 +5,7 @@ import { Sky } from "./sky";
 /* Composes the view. Three pictures share one horizon: 404 with the sun for its zero, the year of the run, and the
    year standing open with a résumé in the gap. */
 
-export type Mode = "ready" | "running" | "paused" | "over";
+export type Mode = "ready" | "running" | "over";
 const narrow = 760;
 const caps = .727;
 

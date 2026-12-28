@@ -60,3 +60,4 @@ body {
   :root:has(> head > meta[name="color-scheme"][content="light dark"]) .theme-dark { display: none; }
 }
 .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: clip; clip-path: inset(50%); white-space: nowrap; }
+.gap-sound { z-index: 4; margin-block-start: -3.45rem; margin-inline-end: calc(clamp(1.25rem, 3vw, 2rem) + 2rem); }

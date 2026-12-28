@@ -1,269 +1,385 @@
-import type { AuditInput, AuditReportV1, Finding, Policy, Requirement } from "../types.js";
-import type { ReaderBackend, ReaderInput } from "../runtime/backend.js";
+import { wasm, type WasmPreparedJob } from "../core/bindings.js";
+import type {
+  AuditInput, AuditReportV1, ExtractedJobRequirements, JobExtractionDiagnostics, Policy,
+  PreparedJob, PreviewReport, Requirement,
+} from "../types.js";
+import type { ReaderBackend, ReaderInput, ReaderOutput } from "../runtime/backend.js";
 import { ingest } from "../ingest/index.js";
 import type { IngestOptions } from "../ingest/index.js";
-import { normalizeText } from "../ingest/normalize.js";
-import { parseTimeline } from "../structure/timeline.js";
-import { decodeBio, headingLines, membershipIndexes, resolveRequirements } from "../structure/jd-resolver.js";
-import type { BpeToken } from "../tokenizer/bpe-tokenizer.js";
-import { planWindows } from "./windowing.js";
-import { calibrate } from "./calibration.js";
-import { mergePredictions, projectEvidence } from "./evidence.js";
-import type { Prediction } from "./evidence.js";
-import { tenureGuard } from "../guardrails/tenure-guard.js";
-import { productionScopeRescue, skillGuard } from "../guardrails/skill-guard.js";
-import { auditCopy, wordCount } from "../guardrails/copy-guard.js";
-import { scoreCoverage } from "../guardrails/scorer.js";
+import { WASM_TOKENIZER, type BpeToken, type ByteLevelBpeTokenizer } from "../tokenizer/bpe-tokenizer.js";
 
 export interface JobBatch { tokens: BpeToken[] }
+export interface ExtractJobRequirementsOptions {
+  signal?: AbortSignal;
+}
+
+const WASM_PREPARED_JOB = Symbol("localats.wasmPreparedJob");
+
+const preparedJobRegistry = typeof FinalizationRegistry !== "undefined"
+  ? new FinalizationRegistry<WasmPreparedJob>((handle) => {
+    try { handle.free(); } catch { /* already freed */ }
+  })
+  : undefined;
+
+class WasmPreparedJobHandle implements PreparedJob {
+  private inner: WasmPreparedJob | undefined;
+  readonly normalizedJdSha256: string;
+  readonly modelId: string;
+  readonly modelSha256: string;
+  readonly requirements: Requirement[];
+  readonly diagnostics: JobExtractionDiagnostics;
+
+  constructor(handle: WasmPreparedJob) {
+    this.inner = handle;
+    preparedJobRegistry?.register(this, handle, this);
+    this.normalizedJdSha256 = handle.normalized_jd_sha256();
+    this.modelId = handle.model_id();
+    this.modelSha256 = handle.model_sha256();
+    this.requirements = JSON.parse(handle.requirements_json()) as Requirement[];
+    this.diagnostics = JSON.parse(handle.diagnostics_json()) as JobExtractionDiagnostics;
+  }
+
+  /** @internal */
+  [WASM_PREPARED_JOB](): WasmPreparedJob {
+    if (!this.inner) throw new Error("PreparedJob has been disposed");
+    return this.inner;
+  }
+
+  dispose(): void {
+    const handle = this.inner;
+    if (!handle) return;
+    this.inner = undefined;
+    preparedJobRegistry?.unregister(this);
+    handle.free();
+  }
+}
+
+function getWasmPreparedJob(job: PreparedJob | undefined): WasmPreparedJob | undefined {
+  if (!job) return undefined;
+  if (!(job instanceof WasmPreparedJobHandle)) {
+    throw new Error("preparedJob must be created by extractJobRequirements");
+  }
+  return job[WASM_PREPARED_JOB]();
+}
 
 export function planJobBatches(job: string, tokens: BpeToken[], limitInput: number): JobBatch[] {
-  const limit = Math.max(1, limitInput);
-  if (tokens.length <= limit) return [{ tokens }];
-  const headingRanges = headingLines(job);
-  interface Block { start: number; end: number; text: string; heading: boolean; tokens: BpeToken[] }
-  const blocks: Array<Omit<Block, "tokens">> = [];
-  let previous: Omit<Block, "tokens"> | undefined;
-  let pendingBlank = false;
-  for (const match of job.matchAll(/[^\r\n]*(?:\r?\n|$)/g)) {
-    if (!match[0] || (match.index ?? 0) >= job.length || match.index === undefined) continue;
-    const start = match.index;
-    const end = start + match[0].length;
-    const content = match[0].replace(/\r?\n$/, "");
-    const text = content.trim();
-    if (!text) {
-      if (previous) previous.end = end;
-      pendingBlank = true;
-      continue;
-    }
-    const heading = headingRanges.some((range) => range.charStart < end && range.charEnd > start);
-    const lowerStart = /^\p{Ll}/u.test(text);
-    if (previous && !pendingBlank && lowerStart && !heading && !/[.!?]$/.test(previous.text)) {
-      previous.end = end;
-      previous.text = `${previous.text} ${text}`;
-      pendingBlank = false;
-      continue;
-    }
-    const block = { start: blocks.length ? start : 0, end, text, heading };
-    blocks.push(block);
-    previous = block;
-    pendingBlank = false;
-  }
-  if (previous) previous.end = job.length;
-  const withTokens: Block[] = blocks.map((block) => ({
-    ...block, tokens: tokens.filter((token) => token.charStart >= block.start && token.charStart < block.end),
-  })).filter((block) => block.tokens.length > 0);
-  if (!withTokens.length) {
-    const batches: JobBatch[] = [];
-    for (let i = 0; i < tokens.length; i += limit) batches.push({ tokens: tokens.slice(i, i + limit) });
-    return batches;
-  }
-  const batches: JobBatch[] = [];
-  let current: BpeToken[] | undefined;
-  let activeHeading: BpeToken[] = [];
-  const flush = () => {
-    if (current?.length) batches.push({ tokens: current });
-    current = undefined;
-  };
-  const resolved = resolveRequirements(job);
-  const priorityBlocks = withTokens.filter((block) => block.heading ||
-    resolved.some((req) => block.start < req.charEnd && block.end > req.charStart));
-  const selectedBlocks = priorityBlocks.length ? priorityBlocks : withTokens;
-  for (const block of selectedBlocks) {
-    if (block.heading && block.tokens.length <= limit) activeHeading = block.tokens;
-    const prefix = block.heading ? [] : activeHeading;
-    if (current && current.length + block.tokens.length <= limit) {
-      current.push(...block.tokens);
-      continue;
-    }
-    flush();
-    if (block.tokens.length <= limit) {
-      const usePrefix = prefix.length && prefix.length + block.tokens.length <= limit ? prefix : [];
-      current = [...usePrefix, ...block.tokens];
-      continue;
-    }
-    const usePrefix = prefix.length && prefix.length < limit ? prefix : [];
-    const capacity = Math.max(1, limit - usePrefix.length);
-    for (let offset = 0; offset < block.tokens.length; offset += capacity) {
-      const chunk = block.tokens.slice(offset, offset + capacity);
-      batches.push({ tokens: [...usePrefix, ...chunk] });
-    }
-  }
-  flush();
-  return batches.length ? batches : [{ tokens: tokens.slice(0, limit) }];
+  return JSON.parse(wasm.plan_job_batches_json(job, JSON.stringify(tokens), Math.max(1, limitInput))) as JobBatch[];
 }
 
-export async function audit(backend: ReaderBackend, input: AuditInput, policy?: Policy, options?: IngestOptions): Promise<AuditReportV1> {
-  if (policy !== undefined && policy !== "strict" && policy !== "balanced") throw new Error("Unknown LocalATS scoring policy");
-  const { evaluationDate, signal } = input;
-  const job = normalizeText(input.jobDescription);
-  signal?.throwIfAborted();
-  const document = await ingest(input.resume, options, signal);
-  const resume = normalizeText(document.text);
-  const timeline = parseTimeline(resume, evaluationDate, document.pdfLayout === "scanned" || document.uncertainLayout);
-  if (!job.trim() || !resume.trim()) throw new Error(document.warnings[0] ?? "Provide resume text and a job description");
-  const tokenizer = backend.tokenizer;
-  const allJobTokens = tokenizer.encodeWithOffsets(job);
-  const resumeTokens = tokenizer.encodeWithOffsets(resume);
-  const budget = Math.min(7999, backend.maxTokens);
-  const jobLimit = Math.min(2048, Math.floor((budget * 35) / 100));
-  const jobBatches = planJobBatches(job, allJobTokens, jobLimit);
-  const maxJobTokens = Math.max(...jobBatches.map((batch) => batch.tokens.length), 0);
-  const baseCapacity = budget - maxJobTokens - 3;
-  const windowLimit = backend.windowMaxTokens && backend.windowMaxTokens > 0
-    ? Math.min(baseCapacity, Math.floor(backend.windowMaxTokens)) : baseCapacity;
-  const overlap = backend.windowOverlapTokens !== undefined && Number.isInteger(backend.windowOverlapTokens) && backend.windowOverlapTokens >= 0
-    ? backend.windowOverlapTokens : 256;
-  const windows = planWindows(resume, resumeTokens, windowLimit, overlap);
-  if (!windows.length || !jobBatches.some((batch) => batch.tokens.length)) throw new Error("Both documents must contain model tokens");
-  const documentDiagnostics: AuditReportV1["documentDiagnostics"] = {
-    resumeWords: wordCount(resume), resumeTokens: resumeTokens.length,
-    jdTokens: jobBatches.length === 1 ? jobBatches[0].tokens.length : maxJobTokens,
-    windowCount: windows.length,
-    ...(document.pdfLayout ? { pdfLayout: document.pdfLayout } : {}),
-    ...(document.hiddenTextDetected ? { hiddenTextDetected: true } : {}),
-    warnings: [...document.warnings],
-  };
-  if (document.hiddenTextDetected && !documentDiagnostics.warnings.includes("hidden_text_detected")) {
-    documentDiagnostics.warnings.push("hidden_text_detected");
+interface ReaderRequestStep {
+  kind: "reader_request";
+  requestId: number;
+  resumeStart: number;
+  seqLen: number;
+  membershipRows: number;
+}
+
+interface PackedReaderOutput {
+  bioFlat: Float64Array;
+  seqLen: number;
+  supportFlat: Float64Array;
+  nReqs: number;
+  evidenceFlat: Float64Array;
+  evidenceCols: number;
+  nullProb?: Float64Array;
+  nullLogit?: Float64Array;
+}
+
+function packReaderOutput(request: ReaderInput, output: ReaderOutput): PackedReaderOutput {
+  const n = request.inputIds.length;
+  const r = request.membership.length;
+  const nullProbRaw = output.nullEvidenceProbability ?? output.nullEvidenceProb ?? output.null_evidence_prob;
+  const nullLogitRaw = output.evidenceNullLogits ?? output.nullEvidenceLogits ?? output.evidence_null_logits;
+
+  if (!Array.isArray(output.bio) || output.bio.length !== n) {
+    throw new Error("Reader returned invalid BIO, support, or evidence logits");
   }
-  if (allJobTokens.length > jobLimit || jobBatches.length > 1) {
-    documentDiagnostics.jdTrimmedFromTokens = allJobTokens.length;
-    documentDiagnostics.warnings.push("jd_trimmed");
-  }
-  const prepare = (window: typeof windows[number], batchTokens: BpeToken[], specs: Requirement[]): ReaderInput => {
-    const inputIds = [tokenizer.clsId, ...batchTokens.map(({ id }) => id), tokenizer.sepId,
-      ...resumeTokens.slice(window.tokenStart, window.tokenEnd).map(({ id }) => id), tokenizer.sepId];
-    const indexes = specs.map((req) => membershipIndexes(req, batchTokens));
-    const membership = (indexes.length ? indexes : [[-1]]).map((row) => {
-      const mask = Array<number>(inputIds.length).fill(0);
-      for (const index of row) mask[index + 1] = 1 / row.length;
-      return mask;
-    });
-    return { inputIds, resumeStart: batchTokens.length + 2, membership };
-  };
-  const run = async (request: ReaderInput) => {
-    signal?.throwIfAborted();
-    const output = await backend.score(request, signal);
-    signal?.throwIfAborted();
-    const n = request.inputIds.length;
-    const r = request.membership.length;
-    if (output.bio.length !== n || output.bio.some((row) => row.length !== 5 || !row.every(Number.isFinite)) ||
-        output.support.length !== r || output.evidence.length !== r ||
-        output.support.some((row) => row.length !== 4 || !row.every(Number.isFinite)) ||
-        output.evidence.some((row) => row.length !== n || !row.every(Number.isFinite))) {
+  const bioFlat = new Float64Array(n * 5);
+  for (let i = 0; i < n; i++) {
+    const row = output.bio[i];
+    if (!Array.isArray(row) || row.length !== 5) {
       throw new Error("Reader returned invalid BIO, support, or evidence logits");
     }
-    return output;
-  };
-  const firstWindow = windows[0];
-  let resolved: Requirement[];
-  let specs: Requirement[];
-  let omittedRequirements = 0;
-  let omittedMandatoryCount = 0;
-  const predictions: Prediction[][] = [];
-  if (jobBatches.length === 1) {
-    const batch = jobBatches[0];
-    const jobTokens = batch.tokens;
-    const inContext = (req: Requirement) => membershipIndexes(req, jobTokens).length > 0;
-    // Score rule-resolved spans on the first pass. The exported BIO head is
-    // independent of these masks, so identical spans can reuse the joint result.
-    const initial = backend.independentBio ? resolveRequirements(job).filter(inContext) : [];
-    const first = await run(prepare(firstWindow, jobTokens, initial));
-    resolved = resolveRequirements(job, decodeBio(job, jobTokens, first.bio));
-    specs = resolved.filter(inContext);
-    omittedRequirements = resolved.length - specs.length;
-    omittedMandatoryCount = resolved.filter((spec) => spec.necessity === "required" && !specs.includes(spec)).length;
-    const reuseFirst = initial.length === specs.length && initial.every((req, i) =>
-      req.charStart === specs[i].charStart && req.charEnd === specs[i].charEnd);
-    if (specs.length !== resolved.length) documentDiagnostics.warnings.push("requirements_outside_model_context");
-    if (!specs.length) documentDiagnostics.warnings.push("no_requirements_resolved");
-    for (const _spec of specs) predictions.push([]);
-    if (specs.length) for (const window of windows) {
-      const result = window === firstWindow && reuseFirst ? first : await run(prepare(window, jobTokens, specs));
-      const tokens = resumeTokens.slice(window.tokenStart, window.tokenEnd);
-      for (const [r, row] of predictions.entries()) {
-        row.push({ ...calibrate(result.support[r], backend.calibration),
-          evidence: projectEvidence(resume, tokens, result.evidence[r].slice(jobTokens.length + 2, jobTokens.length + 2 + tokens.length)) });
-      }
+    for (let j = 0; j < 5; j++) {
+      const value = row[j];
+      if (!Number.isFinite(value)) throw new Error("Reader returned invalid BIO, support, or evidence logits");
+      bioFlat[i * 5 + j] = value;
     }
-  } else {
-    const firstBatch = jobBatches[0];
-    const ruleResolved = resolveRequirements(job);
-    const initial = backend.independentBio
-      ? ruleResolved.filter((req) => membershipIndexes(req, firstBatch.tokens).length > 0) : [];
-    const first = await run(prepare(firstWindow, firstBatch.tokens, initial));
-    resolved = resolveRequirements(job, decodeBio(job, firstBatch.tokens, first.bio));
-    const scoredResolvedIndexes: number[] = [];
-    const batchResolvedIndexes: number[][] = jobBatches.map(() => []);
-    resolved.forEach((spec, index) => {
-      const batchIndex = jobBatches.findIndex((batch) => membershipIndexes(spec, batch.tokens).length > 0);
-      if (batchIndex >= 0) {
-        scoredResolvedIndexes.push(index);
-        batchResolvedIndexes[batchIndex].push(index);
-      }
-    });
-    specs = scoredResolvedIndexes.map((index) => resolved[index]);
-    const scorePositions = new Map<number, number>();
-    scoredResolvedIndexes.forEach((resolvedIndex, position) => scorePositions.set(resolvedIndex, position));
-    if (specs.length !== resolved.length) documentDiagnostics.warnings.push("requirements_outside_model_context");
-    if (!specs.length) documentDiagnostics.warnings.push("no_requirements_resolved");
-    for (const _spec of specs) predictions.push([]);
-    for (const [batchIndex, resolvedIndexes] of batchResolvedIndexes.entries()) {
-      if (!resolvedIndexes.length) continue;
-      const batch = jobBatches[batchIndex];
-      const batchSpecs = resolvedIndexes.map((index) => resolved[index]);
-      for (const window of windows) {
-        const result = await run(prepare(window, batch.tokens, batchSpecs));
-        const tokens = resumeTokens.slice(window.tokenStart, window.tokenEnd);
-        const resumeStart = batch.tokens.length + 2;
-        for (const [localIndex, resolvedIndex] of resolvedIndexes.entries()) {
-          const position = scorePositions.get(resolvedIndex)!;
-          predictions[position].push({ ...calibrate(result.support[localIndex], backend.calibration),
-            evidence: projectEvidence(resume, tokens, result.evidence[localIndex].slice(resumeStart, resumeStart + tokens.length)) });
-        }
-      }
-    }
-    const scoredSet = new Set(scoredResolvedIndexes);
-    omittedRequirements = resolved.length - specs.length;
-    omittedMandatoryCount = resolved.filter((spec, index) => !scoredSet.has(index) && spec.necessity === "required").length;
   }
-  const scoredCount = specs.length;
-  documentDiagnostics.scoredRequirements = scoredCount;
-  documentDiagnostics.omittedRequirements = omittedRequirements;
-  documentDiagnostics.omittedMandatoryCount = omittedMandatoryCount;
-  documentDiagnostics.coverageComplete = omittedRequirements === 0;
-  const skills = specs.map(({ quote }) => skillGuard(quote, resume));
-  const findings: Finding[] = specs.map(({ reqId, quote, necessity }, i) => {
-    const { subSkills, denials, rules } = skills[i];
-    const neural = mergePredictions(predictions[i], subSkills.map(({ id }) => id));
-    const tenure = tenureGuard(neural.label, quote, timeline, {
-      resume, requiredSkillIds: subSkills.map(({ id }) => id), denied: denials.length > 0,
-    });
-    const rulesApplied = tenure.rule ? [tenure.rule, ...rules] : [...rules];
-    let label = tenure.label;
-    if (label === "supported" && rulesApplied.includes("non_production_scope_cap")) label = "partial";
-    if (denials.length) label = "contradicted";
-    if (denials.length) rulesApplied.push("explicit_skill_denial");
-    if (label === "partial" && predictions[i].length > 1 && !denials.length &&
-        !rulesApplied.some((rule) => rule.startsWith("tenure_")) && productionScopeRescue(quote, resume)) {
-      label = "supported";
-      rulesApplied.push("production_scope_rescue");
-    }
-    return { ...neural, reqId, text: quote, necessity, label, subSkills, ...(tenure.duration ? { duration: tenure.duration } : {}),
-      evidenceSpans: denials.length ? denials : neural.evidenceSpans,
-      trace: { neuralLabel: neural.label, rulesApplied, finalLabel: label } };
-  });
-  const copyAudit = auditCopy(resume, job, specs, findings);
-  for (const finding of findings) {
-    if (!copyAudit.flaggedRequirementIds.includes(finding.reqId)) continue;
-    finding.label = finding.trace.finalLabel = "partial";
-    finding.trace.rulesApplied.push("jd_copy_cap");
+
+  if (!Array.isArray(output.support) || !Array.isArray(output.evidence)) {
+    throw new Error("Reader returned invalid BIO, support, or evidence logits");
   }
-  const score = scoreCoverage(findings, policy, {
-    coverageComplete: documentDiagnostics.coverageComplete,
-    omittedMandatoryCount,
-  });
-  return { schemaVersion: "localats.audit.v1", model: backend.getInfo(), evaluationDate, documentDiagnostics,
-    timeline, copyAudit, score, findings };
+  const validRows = (count: number) => (r === 0 ? count === 0 || count === 1 : count === r);
+  if (!validRows(output.support.length) || !validRows(output.evidence.length) ||
+      output.support.length !== output.evidence.length) {
+    throw new Error("Reader returned invalid BIO, support, or evidence logits");
+  }
+  const nReqs = output.support.length;
+  const supportFlat = new Float64Array(nReqs * 4);
+  for (let i = 0; i < nReqs; i++) {
+    const row = output.support[i];
+    if (!Array.isArray(row) || row.length !== 4) {
+      throw new Error("Reader returned invalid BIO, support, or evidence logits");
+    }
+    for (let j = 0; j < 4; j++) {
+      const value = row[j];
+      if (!Number.isFinite(value)) throw new Error("Reader returned invalid BIO, support, or evidence logits");
+      supportFlat[i * 4 + j] = value;
+    }
+  }
+
+  const evidenceCols = nReqs === 0 ? 0 : output.evidence[0].length;
+  if (nReqs > 0 && evidenceCols !== n && evidenceCols !== n + 1) {
+    throw new Error("Reader returned invalid BIO, support, or evidence logits");
+  }
+  const evidenceFlat = new Float64Array(nReqs * evidenceCols);
+  for (let i = 0; i < nReqs; i++) {
+    const row = output.evidence[i];
+    if (!Array.isArray(row) || row.length !== evidenceCols) {
+      throw new Error("Reader returned invalid BIO, support, or evidence logits");
+    }
+    for (let j = 0; j < evidenceCols; j++) {
+      const value = row[j];
+      if (!Number.isFinite(value)) throw new Error("Reader returned invalid BIO, support, or evidence logits");
+      evidenceFlat[i * evidenceCols + j] = value;
+    }
+  }
+
+  let nullProb: Float64Array | undefined;
+  if (nullProbRaw !== undefined) {
+    if (!Array.isArray(nullProbRaw) || nullProbRaw.length !== r) {
+      throw new Error("Reader returned invalid BIO, support, or evidence logits");
+    }
+    nullProb = new Float64Array(r);
+    for (let i = 0; i < r; i++) {
+      const value = nullProbRaw[i];
+      if (!Number.isFinite(value) || value < 0 || value > 1) {
+        throw new Error("Reader returned invalid BIO, support, or evidence logits");
+      }
+      nullProb[i] = value;
+    }
+  }
+
+  let nullLogit: Float64Array | undefined;
+  if (nullLogitRaw !== undefined) {
+    if (!Array.isArray(nullLogitRaw) || nullLogitRaw.length !== r) {
+      throw new Error("Reader returned invalid BIO, support, or evidence logits");
+    }
+    nullLogit = new Float64Array(r);
+    for (let i = 0; i < r; i++) {
+      const value = nullLogitRaw[i];
+      if (!Number.isFinite(value)) throw new Error("Reader returned invalid BIO, support, or evidence logits");
+      nullLogit[i] = value;
+    }
+  }
+
+  return { bioFlat, seqLen: n, supportFlat, nReqs, evidenceFlat, evidenceCols, nullProb, nullLogit };
 }
+
+function buildReaderInput(
+  step: ReaderRequestStep,
+  inputIds: Uint32Array,
+  membershipFlat: Float32Array,
+): ReaderInput {
+  const ids = Array.from(inputIds);
+  const membership: number[][] = [];
+  for (let row = 0; row < step.membershipRows; row++) {
+    const start = row * step.seqLen;
+    membership.push(Array.from(membershipFlat.subarray(start, start + step.seqLen)));
+  }
+  return { inputIds: ids, resumeStart: step.resumeStart, membership };
+}
+
+function resolveJdOnlyBioPass(option: boolean | undefined, backend: ReaderBackend): boolean {
+  if (option !== undefined) return option;
+  return backend.jdOnlyBio === true || backend.jdOnlyBioPass === true || backend.supportsJdOnlyBio === true;
+}
+
+/** Runs the JD-only BIO extraction pass and returns resolved requirements plus JD diagnostics. */
+export async function extractJobRequirements(
+  jobInput: string, backend: ReaderBackend, tokenizer: ByteLevelBpeTokenizer = backend.tokenizer,
+  options: ExtractJobRequirementsOptions = {},
+): Promise<ExtractedJobRequirements> {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const session = new wasm.WasmExtractJobSession(
+    tokenizer[WASM_TOKENIZER](),
+    backend.maxTokens,
+    JSON.stringify(backend.getInfo()),
+    jobInput,
+  );
+  const onAbort = () => session.cancel();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const step = JSON.parse(session.next_step_json()) as ReaderRequestStep | { kind: "complete" };
+      if (step.kind === "complete") {
+        const prepared = new WasmPreparedJobHandle(session.take_prepared_job());
+        const result = prepared.requirements.slice() as ExtractedJobRequirements;
+        Object.defineProperties(result, {
+          requirements: { value: result, enumerable: false },
+          diagnostics: { value: prepared.diagnostics, enumerable: false },
+          preparedJob: { value: prepared, enumerable: false },
+        });
+        return result;
+      }
+      const request = buildReaderInput(step, session.take_input_ids(), session.take_membership_f32());
+      signal?.throwIfAborted();
+      const output = await backend.score(request, signal);
+      signal?.throwIfAborted();
+      const packed = packReaderOutput(request, output);
+      session.submit(
+        step.requestId,
+        packed.bioFlat,
+        packed.seqLen,
+        packed.supportFlat,
+        packed.nReqs,
+        packed.evidenceFlat,
+        packed.evidenceCols,
+        packed.nullProb,
+        packed.nullLogit,
+      );
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    session.free();
+  }
+}
+
+export async function audit(
+  backend: ReaderBackend,
+  input: AuditInput,
+  policy?: Policy,
+  options?: IngestOptions,
+): Promise<AuditReportV1> {
+  const effectivePolicy = policy ?? input.policy ?? "strict";
+  if (effectivePolicy !== "strict" && effectivePolicy !== "balanced") {
+    throw new Error("Unknown LocalATS scoring policy");
+  }
+  const reqInputsCount = Number(input.preparedJob !== undefined) +
+    Number(input.preExtractedRequirements !== undefined) +
+    Number(input.requirements !== undefined);
+  if (reqInputsCount > 1) {
+    throw new Error("Provide only one requirements input");
+  }
+  const { evaluationDate, signal } = input;
+  signal?.throwIfAborted();
+  const document = await ingest(input.resume, options, signal);
+  signal?.throwIfAborted();
+
+  if (!document.text.trim() && document.warnings.length > 0) {
+    throw new Error(document.warnings[0]);
+  }
+
+  const provided = input.preExtractedRequirements ?? input.requirements;
+  const embeddedPrepared = provided && "preparedJob" in provided
+    ? (provided as ExtractedJobRequirements).preparedJob
+    : undefined;
+  const boundPrepared = input.preparedJob ?? embeddedPrepared;
+  const wasmPrepared = boundPrepared ? getWasmPreparedJob(boundPrepared) : undefined;
+  const preExtractedJson = !wasmPrepared && provided !== undefined ? JSON.stringify(provided) : undefined;
+
+  const jdOnlyBio = wasmPrepared === undefined && preExtractedJson === undefined &&
+    resolveJdOnlyBioPass(input.jdOnlyBioPass, backend);
+
+  const config = {
+    modelInfo: backend.getInfo(),
+    maxTokens: backend.maxTokens,
+    ...(backend.windowMaxTokens !== undefined ? { windowMaxTokens: backend.windowMaxTokens } : {}),
+    ...(backend.windowOverlapTokens !== undefined ? { windowOverlapTokens: backend.windowOverlapTokens } : {}),
+    jdOnlyBio,
+    independentBio: backend.independentBio === true,
+    calibration: backend.calibration,
+    policy: effectivePolicy,
+    documentMetadata: {
+      ...(document.pdfLayout ? { pdfLayout: document.pdfLayout } : {}),
+      ...(document.hiddenTextDetected ? { hiddenTextDetected: true } : {}),
+      warnings: [...document.warnings],
+    },
+    ...(document.uncertainLayout !== undefined ? { uncertainLayoutOverride: document.uncertainLayout } : {}),
+  };
+
+  const session = wasmPrepared
+    ? wasm.WasmAuditSession.start_with_prepared_job(
+      backend.tokenizer[WASM_TOKENIZER](),
+      JSON.stringify(config),
+      document.text,
+      input.jobDescription,
+      evaluationDate,
+      wasmPrepared,
+    )
+    : new wasm.WasmAuditSession(
+      backend.tokenizer[WASM_TOKENIZER](),
+      JSON.stringify(config),
+      document.text,
+      input.jobDescription,
+      evaluationDate,
+      preExtractedJson,
+    );
+
+  const onAbort = () => session.cancel();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const step = JSON.parse(session.next_step_json()) as
+        | ReaderRequestStep
+        | { kind: "complete"; report: AuditReportV1 };
+      if (step.kind === "complete") return step.report;
+      const request = buildReaderInput(step, session.take_input_ids(), session.take_membership_f32());
+      signal?.throwIfAborted();
+      const output = await backend.score(request, signal);
+      signal?.throwIfAborted();
+      const packed = packReaderOutput(request, output);
+      session.submit(
+        step.requestId,
+        packed.bioFlat,
+        packed.seqLen,
+        packed.supportFlat,
+        packed.nReqs,
+        packed.evidenceFlat,
+        packed.evidenceCols,
+        packed.nullProb,
+        packed.nullLogit,
+      );
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    session.free();
+  }
+}
+
+export interface PreviewAuditInput {
+  resume: string | {
+    text: string;
+    pdfLayout?: AuditReportV1["documentDiagnostics"]["pdfLayout"];
+    hiddenTextDetected?: boolean;
+    uncertainLayout?: boolean;
+    warnings?: string[];
+  };
+  jobDescription: string;
+  evaluationDate: string;
+  signal?: AbortSignal;
+}
+
+/** Deterministic rule-based preview audit powered by the canonical Rust core (no neural model). */
+export function auditPreview(input: PreviewAuditInput): PreviewReport {
+  input.signal?.throwIfAborted();
+  const resumeText = typeof input.resume === "string" ? input.resume : input.resume.text;
+  const meta = typeof input.resume === "string"
+    ? undefined
+    : JSON.stringify({
+      ...(input.resume.pdfLayout ? { pdfLayout: input.resume.pdfLayout } : {}),
+      ...(input.resume.hiddenTextDetected ? { hiddenTextDetected: true } : {}),
+      warnings: input.resume.warnings ?? [],
+    });
+  const uncertain = typeof input.resume === "string" ? undefined : input.resume.uncertainLayout;
+  return JSON.parse(
+    wasm.audit_preview_json(resumeText, input.jobDescription, input.evaluationDate, meta, uncertain),
+  ) as PreviewReport;
+}
+
+/** Auditing alias matching the Python audit_resume entry point. */
+export const auditResume = audit;

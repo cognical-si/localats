@@ -106,7 +106,7 @@ it("suppresses incompatible rankings from real synthetic BIO and excludes unqual
   }, 0), "tool-triage-v1");
   expect(result).toMatchObject({
     comparable: false, rankingSuppressed: true, comparabilityWarning: "REQUIREMENT_FINGERPRINT_MISMATCH",
-    candidates: [{ candidateId: "cand_001" }],
+    candidates: [{ candidateId: "cand_001" }, { candidateId: "cand_002" }],
     errors: [{ candidateId: "cand_003", error: { code: "UNSUPPORTED_LANGUAGE_PAIR" } },
       { candidateId: "cand_004", error: { code: "PARSE_FAILED" } }],
   });

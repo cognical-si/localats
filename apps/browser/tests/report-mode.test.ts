@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { auditModeNotice, feedbackHref, runtimeLabel } from "../src/ui/report-mode";
+import { auditModeNotice, feedbackHref, runtimeLabel, scoreLevel, verdictDecision } from "../src/ui/report-mode";
 
 const messages = JSON.parse(readFileSync(fileURLToPath(new URL("../src/i18n/en.json", import.meta.url)), "utf8"));
 
@@ -22,13 +22,28 @@ describe("audit-mode banner and feedback link", () => {
     expect(runtimeLabel("webgpu")).toBe("ONNX WebGPU");
     for (const engine of ["preview", "wasm", "webgpu"] as const) {
       const href = feedbackHref(engine);
-      expect(href).toMatch(/^mailto:hello@localats\.com\?subject=LocalATS%20feedback&body=/);
+      expect(href).toMatch(/^mailto:feedback@localats\.com\?subject=LocalATS%20feedback&body=/);
       expect(decodeURIComponent(href)).toContain(`Runtime: ${runtimeLabel(engine)}`);
       expect(decodeURIComponent(href)).toContain("Please do not include résumé or job description text.");
     }
     expect(messages.feedbackLink).toBe("Share feedback");
     expect(messages.feedbackNote).toContain("No résumé or job text is attached or sent.");
-    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-    expect(html).toMatch(/<a id="feedback-link"[^>]*href="mailto:hello@localats\.com"/);
+  });
+
+  it("never shows green or affirmative rationale when requirement coverage is incomplete", () => {
+    const coverage = {
+      matchScore: 100,
+      strongMatch: false,
+      coverageComplete: false,
+      omittedRequirements: 1,
+      earnedWeight: 4,
+      totalWeight: 4,
+      mandatoryGaps: [],
+      breakdown: [],
+    };
+    expect(scoreLevel(coverage)).toBe("fair");
+    expect(verdictDecision(coverage)).toEqual({ kind: "incomplete", titleKey: "incompleteCoverage" });
+    expect(messages.incompleteCoverage).toBe("Incomplete assessment");
+    expect(messages.reasonIncompleteCoverage).not.toContain("Every required item is supported");
   });
 });

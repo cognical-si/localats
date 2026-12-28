@@ -1,16 +1,16 @@
 import { checkCachedBrowserPack, getCachedModelManifest, openBrowserWorker, PackLoadError } from "@cognical/localats/browser";
 import type { BrowserWorker } from "@cognical/localats/browser";
-import { DEFAULT_PACK_CATALOG, LOCALATS_V1_EXECUTION_PROFILE } from "@cognical/localats/catalog";
+import { LOCALATS_V2_EXECUTION_PROFILE, V2_PACK_CATALOG } from "@cognical/localats/catalog";
 import type { AvailablePack } from "@cognical/localats/catalog";
 import type { Progress, SessionIdentity } from "@cognical/localats";
 import type { AuditInput } from "./inference-adapter.js";
 
-const pack = DEFAULT_PACK_CATALOG.find((item): item is AvailablePack =>
+const pack = V2_PACK_CATALOG.find((item): item is AvailablePack =>
   item.status === "available" && item.capabilities.runtimes.includes("browser-wasm"))!;
 const configured = import.meta.env.VITE_LOCALATS_MODEL_BASE_URL;
 const baseUrl = configured || `${pack.downloadBaseUrl}/${pack.id}`;
 const model = { baseUrl, manifest: pack.manifest };
-const profile = LOCALATS_V1_EXECUTION_PROFILE;
+const profile = LOCALATS_V2_EXECUTION_PROFILE;
 export const auditWindowTokens = profile.windowMaxTokens;
 /** The model file's size, which the download progress counts towards. */
 export const modelBytes = pack.manifest.bytes;
@@ -69,7 +69,7 @@ export async function modelSessionState() {
       tokenizerSha256: pack.manifest.tokenizerSha256, integrity,
     }],
     availableModels: [pack],
-    plannedModels: DEFAULT_PACK_CATALOG.filter(({ status }) => status === "planned"),
+    plannedModels: V2_PACK_CATALOG.filter(({ status }) => status === "planned"),
     supportedLanguages: pack.languages, supportedSegments: pack.segments,
     offlineReady: verifiedCached, cacheLocationKind: "default",
     loaded: !!identity, loading: !!loading, verifiedCached,
@@ -87,11 +87,22 @@ export const modelLoaded = () => !!identity;
  * first download can be seen again. Settings and documents are left alone. */
 export async function forgetSavedModel() {
   await disposeModelSession();
-  for (const name of await caches.keys()) if (name.startsWith("localats-v1-")) await caches.delete(name);
+  for (const name of await caches.keys()) if (name.startsWith("localats-v1-") || name.startsWith("localats-v2-")) await caches.delete(name);
   const directory = await navigator.storage?.getDirectory?.().catch(() => undefined);
   await directory?.removeEntry(`${pack.manifest.id}-${pack.manifest.sha256}`).catch(() => undefined);
 }
 export function cachedModel() { return getCachedModelManifest(baseUrl, pack.manifest); }
+export async function offlinePackVerified(): Promise<boolean> {
+  try {
+    if (import.meta.env.PROD) {
+      await checkCachedBrowserPack(model, runtimeOptions());
+      return true;
+    }
+    return Boolean(await getCachedModelManifest(baseUrl, pack.manifest));
+  } catch {
+    return false;
+  }
+}
 
 async function startLoad(cacheOnly: boolean, signal?: AbortSignal, progress?: Progress) {
   const current = browserWorker();
@@ -104,7 +115,7 @@ async function startLoad(cacheOnly: boolean, signal?: AbortSignal, progress?: Pr
       }, signal, progress);
       signal?.throwIfAborted();
       identity = result.identity;
-      durable = result.persisted;
+      durable = result.persisted && (!import.meta.env.PROD || !navigator.serviceWorker?.controller || await offlinePackVerified());
       return { persisted: durable };
     } catch (error) {
       // A failed load must not leave a seemingly usable old load ID in the app.

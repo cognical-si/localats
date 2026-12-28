@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { DEFAULT_PACK_CATALOG } from "@cognical/localats/catalog";
+import { V1_PACK_CATALOG } from "@cognical/localats/catalog";
 import type { AvailablePack } from "@cognical/localats/catalog";
 import type { PackStoreConfig } from "../dist/config.js";
 
@@ -23,7 +23,7 @@ const tokenizer = Buffer.from(JSON.stringify({ model: { type: "BPE", vocab: { "[
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 export function packFixture(suffix = "fixture", version = "1.1.0", bytes: Buffer = Buffer.from("fixture weights")) {
-  const template = DEFAULT_PACK_CATALOG.find((p): p is AvailablePack => p.status === "available")!;
+  const template = V1_PACK_CATALOG.find((p): p is AvailablePack => p.status === "available")!;
   const id = `localats-v1-${suffix}`;
   const pack: AvailablePack = {
     ...structuredClone(template), id, version, tokenizerBytes: tokenizer.byteLength,

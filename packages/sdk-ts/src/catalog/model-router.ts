@@ -18,7 +18,7 @@ export interface ResolveModelPackInput {
   segment?: string;
   model?: string;
   allow_fallback?: boolean;
-  runtime: Exclude<PackRuntime, "python-torch">;
+  runtime: PackRuntime;
   catalog?: PackCatalog;
   supportedPipelines?: Iterable<string>;
 }
@@ -90,6 +90,8 @@ export function validatePackCatalog(catalog: PackCatalog): void {
     const { executionProfile: profile, capabilities } = pack;
     if (manifest.id !== pack.id || manifest.version !== pack.version || !manifest.tokenizerSha256
       || !Number.isSafeInteger(pack.tokenizerBytes) || pack.tokenizerBytes < 1
+      || (pack.configSha256 !== undefined && (typeof pack.configSha256 !== "string" || !/^[0-9a-f]{64}$/.test(pack.configSha256)))
+      || (pack.configBytes !== undefined && (!Number.isSafeInteger(pack.configBytes) || pack.configBytes < 1))
       || !Number.isInteger(profile.maxTokens) || profile.maxTokens < 8 || profile.maxTokens > manifest.maxTokens
       || !Number.isInteger(profile.windowMaxTokens) || profile.windowMaxTokens < 8 || profile.windowMaxTokens > profile.maxTokens
       || !Number.isInteger(profile.windowOverlapTokens) || profile.windowOverlapTokens < 0
@@ -126,14 +128,15 @@ export function resolveModelPack(input: ResolveModelPackInput) {
   if (typeof segment !== "string" || !slug.test(segment))
     return fail("UNSUPPORTED_SEGMENT", "Choose a segment ID or auto.");
   if (typeof model !== "string" || !slug.test(model) || typeof allow_fallback !== "boolean"
-    || !["node-cpu", "browser-wasm", "python-onnx"].includes(runtime))
+    || !["node-cpu", "browser-wasm", "python-onnx", "python-torch"].includes(runtime))
     return fail("UNSUPPORTED_MODEL", "Choose a valid model and runtime, and a boolean allow_fallback.");
 
   const eligibleRuntime = available.filter((pack) => pack.capabilities.runtimes.includes(runtime));
   const qualifiedPipelines = new Set(supportedPipelines);
   const supportsPipeline = ({ capabilities: { pipeline } }: AvailablePack) =>
     qualifiedPipelines.has(pipeline.pipelineId)
-      && (pipeline.pipelineId !== "tech-en-v1" || pipeline.rulesetVersion === "1.1.3");
+      && (pipeline.pipelineId !== "tech-en-v1" || pipeline.rulesetVersion === "1.1.3")
+      && (pipeline.pipelineId !== "tech-en-v2" || pipeline.rulesetVersion === "2.0.0");
   let candidates = eligibleRuntime.filter(supportsPipeline);
   if (model !== "auto") {
     const pinned = eligibleRuntime.find((pack) => pack.id === model);

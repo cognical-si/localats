@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import Ajv from "ajv/dist/2020.js";
 import { expect, it, vi } from "vitest";
 import { PackLoadError } from "@cognical/localats/browser";
+import { V2_PACK_CATALOG } from "@cognical/localats/catalog";
 import type { AuditReportV1 } from "@cognical/localats";
 import { AuditController } from "../src/engine/audit-controller.js";
 import { WebMcpBridge } from "../src/agent/webmcp.js";
@@ -15,7 +18,7 @@ for (const [name, schema] of Object.entries(schemas)) {
 
 const input = { resume_text: sampleResume, job_description: sampleJob };
 const canonical = {
-  model: { id: "localats-v1-32m-tech-en", version: "1.1.0", runtime: "wasm", backend: "onnx" },
+  model: { id: "localats-v2-24m-tech-en", version: "2.0.0", runtime: "wasm", backend: "onnx" },
   evaluationDate: "2026-12-21",
   documentDiagnostics: { coverageComplete: true },
   score: { matchScore: 100, verdict: "Strong Match", requiredSupported: 1, requiredTotal: 1,
@@ -39,7 +42,7 @@ it("projects exact summary output and shares only the active agent audit", async
   const first = await controller.runAgent(input);
   validate(first);
   expect(first).toMatchObject({ kind: "summary", privacyApplied: true, score: { coverageComplete: true },
-    engine: { runtime: "browser-wasm", executionProfileId: "localats-v1-4096-strict" } });
+    engine: { runtime: "browser-wasm", executionProfileId: "localats-v2-4096-strict" } });
   expect(JSON.stringify(first)).not.toContain("private employer");
   expect(callbacks.onState.mock.calls).toEqual([["running"], ["complete"]]);
   const handle = "auditHandle" in first ? first.auditHandle : "";
@@ -86,7 +89,7 @@ it("returns sanitized model-readiness and integrity errors", async () => {
   callbacks.evaluateAgent.mockRejectedValueOnce(new PackLoadError("MODEL_NOT_READY", "private file name"));
   const missing = await controller.runAgent(input);
   validate(missing);
-  expect(missing).toMatchObject({ code: "MODEL_NOT_READY", downloadBytes: 49_875_350, retryable: true });
+  expect(missing).toMatchObject({ code: "MODEL_NOT_READY", downloadBytes: 38_642_917, retryable: true });
   expect(JSON.stringify(missing)).not.toContain("private file name");
   callbacks.evaluateAgent.mockRejectedValueOnce(new PackLoadError("MODEL_INTEGRITY_FAILED", "secret"));
   const corrupt = await controller.runAgent(input);
@@ -97,6 +100,7 @@ it("returns sanitized model-readiness and integrity errors", async () => {
 it.each([
   [{ segment: "legal" }, "UNSUPPORTED_SEGMENT"],
   [{ language: "de" }, "UNSUPPORTED_LANGUAGE"],
+  [{ model: "localats-v1-32m-tech-en" }, "UNSUPPORTED_MODEL"],
   [{ evaluation_date: "2025-02-29" }, "PARSE_FAILED"],
   [{ include_quotes: true }, "PARSE_FAILED"],
 ])("rejects invalid or incompatible selectors %j before loading", async (override, code) => {
@@ -167,4 +171,14 @@ it("projects model status under the frozen schema and requires controlling servi
       installedModels: [{ integrity: "missing" }], activeSession: null,
     });
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("keeps all embedded WebMCP schema mirrors identical to canonical spec schemas", () => {
+  for (const [name, embedded] of Object.entries(schemas)) {
+    const canonicalPath = fileURLToPath(new URL(`../../../packages/spec/schema/${name}.schema.json`, import.meta.url));
+    const canonicalSchema = JSON.parse(readFileSync(canonicalPath, "utf8"));
+    expect(embedded, `${name} fixture must equal canonical spec schema`).toEqual(canonicalSchema);
+  }
+  const checkCatalog = ajv.getSchema("urn:localats:spec:model-catalog-v1")!;
+  expect(checkCatalog(V2_PACK_CATALOG), JSON.stringify(checkCatalog.errors)).toBe(true);
 });

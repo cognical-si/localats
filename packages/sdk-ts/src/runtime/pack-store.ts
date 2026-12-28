@@ -33,10 +33,29 @@ async function cachedResponse(cacheName: string, address: string) {
   return globalThis.caches?.match(address, { cacheName }).catch(() => undefined);
 }
 
+const MANIFEST_KEYS = new Set([
+  "schemaVersion", "id", "version", "filename", "bytes", "sha256", "tokenizerSha256",
+  "maxTokens", "windowMaxTokens", "windowOverlapTokens", "reduce_range",
+  "jdOnlyBio", "jdOnlyBioPass", "includeNullSlot", "supportHeadType", "calibration",
+]);
+const CALIBRATION_KEYS = new Set(["temperature", "classBias"]);
+
 export function validateManifest(raw: unknown): ModelManifest {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid LocalATS v1 model manifest");
+  }
+  const record = raw as Record<string, unknown>;
+  if (Object.keys(record).some((key) => !MANIFEST_KEYS.has(key))) {
+    throw new Error("Invalid LocalATS v1 model manifest");
+  }
+  const cal = record.calibration;
+  if (!cal || typeof cal !== "object" || Array.isArray(cal) ||
+      Object.keys(cal as Record<string, unknown>).some((key) => !CALIBRATION_KEYS.has(key))) {
+    throw new Error("Invalid LocalATS v1 model manifest");
+  }
   const m = raw as ModelManifest;
-  if (!m || m.schemaVersion !== "localats.model.v1" || typeof m.id !== "string" || !/^localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m.id) ||
-      typeof m.version !== "string" || !/^1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(m.version) ||
+  if (m.schemaVersion !== "localats.model.v1" || typeof m.id !== "string" || !/^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m.id) ||
+      typeof m.version !== "string" || !/^[12]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(m.version) ||
       typeof m.filename !== "string" || m.filename !== `${m.id}.onnx` && m.filename !== `${m.id}.safetensors` ||
       typeof m.sha256 !== "string" || !hashPattern.test(m.sha256) ||
       !Number.isSafeInteger(m.bytes) || m.bytes < 1 || !Number.isInteger(m.maxTokens) || m.maxTokens < 8 || m.maxTokens > 7999 ||
@@ -44,8 +63,13 @@ export function validateManifest(raw: unknown): ModelManifest {
       m.windowMaxTokens !== undefined && (!Number.isInteger(m.windowMaxTokens) || m.windowMaxTokens < 8 || m.windowMaxTokens > 7999) ||
       m.windowOverlapTokens !== undefined && (!Number.isInteger(m.windowOverlapTokens) || m.windowOverlapTokens < 0 || m.windowOverlapTokens > 7999) ||
       m.reduce_range !== undefined && typeof m.reduce_range !== "boolean" ||
-      !Number.isFinite(m.calibration?.temperature) || m.calibration.temperature <= 0 ||
-      !Array.isArray(m.calibration.classBias) || m.calibration.classBias.length !== 4 || !m.calibration.classBias.every(Number.isFinite)) {
+      m.jdOnlyBioPass !== undefined && typeof m.jdOnlyBioPass !== "boolean" ||
+      m.jdOnlyBio !== undefined && typeof m.jdOnlyBio !== "boolean" ||
+      record.includeNullSlot !== undefined && typeof record.includeNullSlot !== "boolean" ||
+      record.supportHeadType !== undefined && (typeof record.supportHeadType !== "string" || (record.supportHeadType !== "flat" && record.supportHeadType !== "factored")) ||
+      !Number.isFinite(m.calibration.temperature) || m.calibration.temperature <= 0 ||
+      !Array.isArray(m.calibration.classBias) || m.calibration.classBias.length !== 4 ||
+      !m.calibration.classBias.every((value) => Number.isFinite(value) && value >= -0.75 && value <= 0.75)) {
     throw new Error("Invalid LocalATS v1 model manifest");
   }
   return structuredClone(m);
@@ -68,13 +92,13 @@ function url(base: string, filename: string) {
 }
 
 async function fetchPack(url: string, signal?: AbortSignal) {
-  const response = await fetch(url, { credentials: "omit", redirect: "error", signal });
+  const response = await fetch(url, { credentials: "omit", redirect: "error", cache: "no-store", signal });
   if (!response.ok) throw new Error(`Model pack request failed (${response.status})`);
   return response;
 }
 
 async function metadataBytes(base: string, name: string, signal: AbortSignal | undefined,
-  verify: (bytes: ArrayBuffer) => Promise<void>, expectedHash?: string, cacheOnly = false): Promise<ArrayBuffer> {
+  verify: (bytes: ArrayBuffer) => Promise<void>, expectedHash?: string, cacheOnly = false): Promise<{ bytes: ArrayBuffer; persisted: boolean }> {
   const address = url(base, name);
   if (cacheOnly) {
     const entry = await cachedResponse(metadataCache, address);
@@ -82,7 +106,7 @@ async function metadataBytes(base: string, name: string, signal: AbortSignal | u
     const bytes = await entry.arrayBuffer();
     try { await verify(bytes); } catch { throw integrityFailed("Invalid cached model metadata"); }
     signal?.throwIfAborted();
-    return bytes;
+    return { bytes, persisted: true };
   }
   const cache = await globalThis.caches?.open(metadataCache).catch(() => undefined);
   const readCache = async (): Promise<ArrayBuffer | undefined> => {
@@ -99,18 +123,26 @@ async function metadataBytes(base: string, name: string, signal: AbortSignal | u
   };
   if (expectedHash || globalThis.navigator?.onLine === false) {
     const cached = await readCache();
-    if (cached) return cached;
+    if (cached) return { bytes: cached, persisted: true };
   }
   try {
     const response = await fetchPack(address, signal);
     const bytes = await response.arrayBuffer();
     await verify(bytes);
-    await cache?.put(address, new Response(bytes, { headers: { "Content-Type": "application/json" } })).catch(() => undefined);
-    return bytes;
+    let persisted = false;
+    if (cache) {
+      try {
+        await cache.put(address, new Response(bytes, { headers: { "Content-Type": "application/json" } }));
+        persisted = true;
+      } catch {
+        persisted = false;
+      }
+    }
+    return { bytes, persisted };
   } catch (error) {
     signal?.throwIfAborted();
     const fallback = await readCache();
-    if (fallback) return fallback;
+    if (fallback) return { bytes: fallback, persisted: true };
     throw error;
   }
 }
@@ -133,18 +165,25 @@ function sameManifest(pinned: ModelManifest, cached: ModelManifest) {
   return JSON.stringify(normalize(pinned)) === JSON.stringify(normalize(cached));
 }
 
-export async function loadPackManifest(source: PackSource, signal?: AbortSignal, cacheOnly = false) {
+async function loadPackManifestWithStatus(source: PackSource, signal?: AbortSignal, cacheOnly = false): Promise<{ manifest: ModelManifest; persisted: boolean }> {
   const pinned = source.manifest && validateManifest(source.manifest);
-  if (pinned && !cacheOnly) return pinned;
+  if (pinned && !cacheOnly) return { manifest: pinned, persisted: false };
   if (!source.baseUrl) {
     if (cacheOnly) throw modelNotReady();
     throw new Error("Pass verified model bytes or a model base URL");
   }
-  const bytes = await metadataBytes(source.baseUrl, "model_manifest.json", signal, async (raw) => {
+  const { bytes, persisted } = await metadataBytes(source.baseUrl, "model_manifest.json", signal, async (raw) => {
     const manifest = parseManifestBytes(raw);
-    if (pinned && !sameManifest(pinned, manifest)) throw integrityFailed("Cached manifest differs from the pinned manifest");
+    if (pinned && !sameManifest(pinned, manifest)) {
+      if (cacheOnly && manifest.id !== pinned.id) throw modelNotReady();
+      throw integrityFailed("Cached manifest differs from the pinned manifest");
+    }
   }, undefined, cacheOnly);
-  return parseManifestBytes(bytes);
+  return { manifest: parseManifestBytes(bytes), persisted };
+}
+
+export async function loadPackManifest(source: PackSource, signal?: AbortSignal, cacheOnly = false) {
+  return (await loadPackManifestWithStatus(source, signal, cacheOnly)).manifest;
 }
 
 export async function readCachedWasm(address: string, expectedHash?: string) {
@@ -196,7 +235,9 @@ export async function getCachedModelManifest(baseUrl: string, pinnedManifest?: M
 export async function loadPack(source: PackSource, progress?: Progress, signal?: AbortSignal, cacheOnly = false) {
   const { baseUrl } = source;
   signal?.throwIfAborted();
-  const manifest = await loadPackManifest(source, signal, cacheOnly);
+  const manifestResult = await loadPackManifestWithStatus(source, signal, cacheOnly);
+  const manifest = manifestResult.manifest;
+  let manifestPersisted = manifestResult.persisted;
   if (!manifest.filename.endsWith(".onnx")) throw new Error("Expected an ONNX model pack");
   if (cacheOnly && !manifest.tokenizerSha256) throw integrityFailed("Cached manifest has no tokenizer digest");
   const verified = async (bytes: ArrayBuffer) => bytes.byteLength === manifest.bytes && await sha256(bytes) === manifest.sha256;
@@ -277,16 +318,19 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
   } else throw new Error("Pass verified model bytes or a model base URL");
   let tokenizerJson = source.tokenizerJson;
   let tokenizerSha256: string;
+  let tokenizerPersisted = false;
   if (cacheOnly || source.tokenizerBytes || tokenizerJson === undefined) {
     let data: ArrayBuffer;
     if (source.tokenizerBytes && !cacheOnly) {
       data = buffer(source.tokenizerBytes);
       if (manifest.tokenizerSha256 && await sha256(data) !== manifest.tokenizerSha256) throw new Error("Tokenizer SHA-256 mismatch");
     } else if (baseUrl) {
-      data = await metadataBytes(baseUrl, "tokenizer.json", signal, async (raw) => {
+      const tokResult = await metadataBytes(baseUrl, "tokenizer.json", signal, async (raw) => {
         parseTokenizerBytes(raw);
         if (manifest.tokenizerSha256 && await sha256(raw) !== manifest.tokenizerSha256) throw new Error("Tokenizer SHA-256 mismatch");
       }, manifest.tokenizerSha256, cacheOnly);
+      data = tokResult.bytes;
+      tokenizerPersisted = tokResult.persisted;
     } else throw new Error("Pass tokenizerJson, tokenizerBytes, or a model base URL");
     tokenizerJson = parseTokenizerBytes(data);
     tokenizerSha256 = manifest.tokenizerSha256 ?? await sha256(data);
@@ -298,9 +342,19 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
   signal?.throwIfAborted();
   if (baseUrl && source.manifest && !cacheOnly) {
     const cache = await globalThis.caches?.open(metadataCache).catch(() => undefined);
-    await cache?.put(url(baseUrl, "model_manifest.json"), new Response(JSON.stringify(manifest))).catch(() => undefined);
+    if (cache) {
+      try {
+        await cache.put(url(baseUrl, "model_manifest.json"), new Response(JSON.stringify(manifest)));
+        manifestPersisted = true;
+      } catch {
+        manifestPersisted = false;
+      }
+    } else {
+      manifestPersisted = false;
+    }
   }
-  return { bytes: new Uint8Array(bytes), manifest, tokenizerJson, tokenizerSha256, persisted };
+  const completePersisted = Boolean(persisted && tokenizerPersisted && manifestPersisted);
+  return { bytes: new Uint8Array(bytes), manifest, tokenizerJson, tokenizerSha256, persisted: completePersisted };
 }
 
 export type LoadedPack = Awaited<ReturnType<typeof loadPack>>;

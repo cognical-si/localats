@@ -24,10 +24,13 @@ export type PreviewReport = Omit<AuditReportV1, "findings"> & {
     { duration?: ReaderFinding["duration"] })[];
 };
 export interface AuditResult {
+  evaluationDate: string;
   findings: Finding[];
   coverage: {
     matchScore: number;
     strongMatch: boolean;
+    coverageComplete: boolean;
+    omittedRequirements: number;
     earnedWeight: number;
     totalWeight: number;
     mandatoryGaps: Score["mandatoryGaps"];
@@ -42,11 +45,14 @@ export interface AuditResult {
   model?: AuditReportV1["model"];
 }
 
-export function presentAudit({ score, findings, copyAudit, timeline, model, documentDiagnostics }: AuditReportV1 | PreviewReport): AuditResult {
+export function presentAudit({ score, findings, copyAudit, timeline, model, documentDiagnostics, evaluationDate }: AuditReportV1 | PreviewReport): AuditResult {
   const warnings = [...(documentDiagnostics?.warnings ?? [])];
+  const coverageComplete = documentDiagnostics?.coverageComplete !== false && (documentDiagnostics?.omittedRequirements ?? 0) === 0;
   return {
+    evaluationDate,
     coverage: {
-      matchScore: score.matchScore, strongMatch: score.verdict === "Strong Match",
+      matchScore: score.matchScore, strongMatch: coverageComplete && score.verdict === "Strong Match",
+      coverageComplete, omittedRequirements: documentDiagnostics?.omittedRequirements ?? 0,
       earnedWeight: score.earnedPoints, totalWeight: score.maxPoints, mandatoryGaps: score.mandatoryGaps,
       breakdown: findings.map(({ reqId, label, necessity, text, duration }) => ({
         reqId, label, necessity, ...requirementPoints({ label, necessity, text, duration }),

@@ -18,13 +18,13 @@ The dev server starts at `http://localhost:4322/`.
 
 ### Serving a local model pack during development
 
-By default, the app downloads the verified `localats-v1-32m-tech-en` model pack on demand from `https://models.localats.com` (or `VITE_LOCALATS_MODEL_BASE_URL`). To serve a local pack directory during development without network fetches:
+By default, the app downloads the verified `localats-v2-24m-tech-en` model pack on demand from `https://models.localats.com` (or `VITE_LOCALATS_MODEL_BASE_URL`). To serve a local pack directory during development without network fetches:
 
 ```sh
-LOCALATS_DEV_MODEL_DIR=/path/to/localats-v1-32m-tech-en npm run dev:browser
+LOCALATS_DEV_MODEL_DIR=/path/to/localats-v2-24m-tech-en npm run dev:browser
 ```
 
-The directory must contain `localats-v1-32m-tech-en.onnx`, `tokenizer.json`, and `model_manifest.json`.
+The directory must contain `localats-v2-24m-tech-en.onnx`, `tokenizer.json`, and `model_manifest.json`.
 
 ## Build, typecheck, and test
 

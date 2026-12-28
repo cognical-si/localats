@@ -34,7 +34,7 @@ function matchesRequestedSession(actual: SessionIdentity | undefined, options: W
   if (!manifest) return true;
   const max = Math.min(manifest.maxTokens, options.maxTokens ?? qualified.maxTokens, actual.runtime === "wasm" ? 4096 : 7999);
   const profile = executionProfileId(max, options.windowMaxTokens ?? qualified.windowMaxTokens,
-    options.windowOverlapTokens ?? qualified.windowOverlapTokens, options.policy ?? qualified.policy);
+    options.windowOverlapTokens ?? qualified.windowOverlapTokens, options.policy ?? qualified.policy, manifest.version);
   return actual.modelId === manifest.id && actual.modelVersion === manifest.version && actual.modelSha256 === manifest.sha256
     && (manifest.tokenizerSha256 === undefined || actual.tokenizerSha256 === manifest.tokenizerSha256)
     && actual.executionProfileId === profile;

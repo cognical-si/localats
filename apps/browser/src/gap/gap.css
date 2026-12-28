@@ -51,6 +51,9 @@
 .gap-hud p { font-size: .8125rem; }
 .gap-hud .gap-paused { visibility: hidden; margin-block-start: .25rem; color: var(--gap-muted); }
 .gap-room[data-state="paused"] .gap-paused { visibility: visible; }
+.gap-sound { z-index: 2; align-self: start; justify-self: end; margin: .5rem; padding: .75rem; border: 0; border-radius: .5rem; background: none; color: var(--gap-muted); font: 500 .75rem/1 var(--gap-mono); cursor: pointer; }
+.gap-sound:hover { color: var(--gap-ink); }
+.gap-room[data-state="over"] .gap-sound { visibility: hidden; }
 
 /* The end of a run: the year stands open, and the career it added up to rises into the gap */
 .gap-room > .gap-result { position: absolute; inset: 0; grid-area: auto; z-index: 1; display: grid; grid-template-rows: 65% minmax(0, 1fr); }

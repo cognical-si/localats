@@ -234,7 +234,7 @@ it("packs both npm packages with their built public entry points and only expect
     if (result.error) throw result.error;
     expect(result.status, result.stderr).toBe(0);
     const [archive] = JSON.parse(result.stdout);
-    expect(archive.version).toBe("1.1.3");
+    expect(archive.version).toBe("2.0.0");
     expect((await stat(join(scratch.path, archive.filename))).size).toBe(archive.size);
     expect(archive.size).toBeLessThan(2_000_000);
     const files = new Map<string, { mode: number }>(archive.files.map((file: { path: string; mode: number }) => [file.path, file]));

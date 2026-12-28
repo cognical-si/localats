@@ -8,7 +8,7 @@ export type * from "./types.js";
 export type { NodeExecutionOptions, NodeBackendOptions } from "./runtime/onnx-node.js";
 export { createNodeBackend };
 
-export function createLocalATS({ model, onProgress, policy, signal, pdfWorkerUrl, ...options }:
+export function createLocalATS({ model, onProgress, policy, signal, pdfWorkerUrl, jdOnlyBioPass, ...options }:
   CommonOptions & NodeBackendOptions & { model: PackSource; onProgress?: Progress }) {
-  return createWithBackend(createNodeBackend(model, onProgress, options), { policy, signal, pdfWorkerUrl });
+  return createWithBackend(createNodeBackend(model, onProgress, options), { policy, signal, pdfWorkerUrl, jdOnlyBioPass });
 }

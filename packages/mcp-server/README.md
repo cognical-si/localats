@@ -4,7 +4,7 @@ LocalATS compares resumes and job descriptions on your computer. The stdio serve
 
 ## Configure a local MCP host
 
-These examples pin `@cognical/localats-mcp@1.1.3`. They assume the package is already installed or available in the local npm cache. Replace both example paths with absolute paths. Restart the client after updating its configuration.
+These examples pin `@cognical/localats-mcp@2.0.0`. They assume the package is already installed or available in the local npm cache. Replace both example paths with absolute paths. Restart the client after updating its configuration.
 
 Use this `mcpServers` entry for Claude Desktop, Cursor, Gemini CLI, and LM Studio. In Antigravity, open the raw MCP configuration editor and add the entry there.
 
@@ -14,7 +14,7 @@ Use this `mcpServers` entry for Claude Desktop, Cursor, Gemini CLI, and LM Studi
     "localats": {
       "command": "npm",
       "args": [
-        "exec", "--offline", "--yes", "--package=@cognical/localats-mcp@1.1.3", "--",
+        "exec", "--offline", "--yes", "--package=@cognical/localats-mcp@2.0.0", "--",
         "localats-mcp", "--allow-dir", "/path/to/documents", "--model-dir", "/path/to/model-pack"
       ]
     }
@@ -32,7 +32,7 @@ For Codex, add this section to `~/.codex/config.toml`. [Codex MCP configuration]
 [mcp_servers.localats]
 command = "npm"
 args = [
-  "exec", "--offline", "--yes", "--package=@cognical/localats-mcp@1.1.3", "--",
+  "exec", "--offline", "--yes", "--package=@cognical/localats-mcp@2.0.0", "--",
   "localats-mcp", "--allow-dir", "/path/to/documents", "--model-dir", "/path/to/model-pack"
 ]
 ```
@@ -41,10 +41,10 @@ Ollama can provide a model to an MCP-capable host or bridge. The host launches L
 
 ## Provision a model
 
-With `@cognical/localats-mcp@1.1.3` installed, run:
+With `@cognical/localats-mcp@2.0.0` installed, run:
 
 ```sh
-localats model install localats-v1-32m-tech-en
+localats model install localats-v2-24m-tech-en
 localats model-status --offline --json
 ```
 

@@ -8,6 +8,7 @@ type OrtTensor = { data: ArrayLike<number | bigint>; dispose?(): void };
 export interface OrtSession {
   run(feeds: Record<string, OrtTensor>, names?: string[]): Promise<Record<string, OrtTensor>>;
   release(): Promise<void>;
+  readonly outputNames?: readonly string[];
 }
 export interface OrtSessionOptions {
   executionProviders: string[];
@@ -26,6 +27,7 @@ export interface SessionOptions {
   session: OrtSession;
 }
 const outputs = ["req_bio_logits", "support_logits", "evidence_logits"];
+const optionalOutputs = ["null_evidence_prob", "evidence_null_logits"] as const;
 
 export function validateContextLimits(maxTokens: number, windowMaxTokens?: number, windowOverlapTokens?: number) {
   for (const [name, value, minimum] of [
@@ -44,22 +46,72 @@ function matrix(out: OrtTensor | undefined, height: number, width: number) {
   return Array.from({ length: height }, (_, i) => values.slice(i * width, (i + 1) * width));
 }
 
+function vector(out: OrtTensor | undefined, length: number, name: string): number[] | undefined {
+  if (!out) return undefined;
+  if (out.data.length !== length) throw new Error(`Unexpected ONNX ${name} dimensions`);
+  const values = Array.from(out.data, Number);
+  if (!values.every(Number.isFinite)) throw new Error("ONNX returned non-finite logits");
+  return values;
+}
+
+function nullProbabilityForRow(row: number[], resumeStart: number, inputLength: number): number {
+  const values: number[] = [];
+  for (let index = resumeStart; index < inputLength - 1; index++) values.push(row[index]);
+  values.push(row[inputLength]);
+  if (!values.every(Number.isFinite)) throw new Error("ONNX returned non-finite logits");
+  const peak = Math.max(...values);
+  const exps = values.map((value) => Math.exp(value - peak));
+  const total = exps.reduce((sum, value) => sum + value, 0);
+  return exps[exps.length - 1] / total;
+}
+
 export async function runReader(ort: Ort, session: OrtSession, request: ReaderInput, fetchPredictionHeads = true): Promise<ReaderOutput> {
   const { inputIds, resumeStart, membership } = request;
   const n = inputIds.length;
   const r = membership.length;
+  const effectiveRows = r || 1;
+  const membershipRows = r ? membership : [Array<number>(n).fill(0)];
   const feeds: Record<string, OrtTensor> = {};
   let result: Record<string, OrtTensor> = {};
   try {
     feeds.input_ids = new ort.Tensor("int64", BigInt64Array.from(inputIds, BigInt), [1, n]);
     feeds.attention_mask = new ort.Tensor("int64", new BigInt64Array(n).fill(1n), [1, n]);
     feeds.resume_mask = new ort.Tensor("float32", Float32Array.from(inputIds, (_, i) => Number(i >= resumeStart && i < n - 1)), [1, n]);
-    feeds.req_membership = new ort.Tensor("float32", Float32Array.from(membership.flat()), [r, n]);
-    result = await session.run(feeds, fetchPredictionHeads ? outputs : undefined);
+    const membershipData = new Float32Array(effectiveRows * n);
+    for (let rowIndex = 0; rowIndex < effectiveRows; rowIndex++) {
+      const row = membershipRows[rowIndex];
+      const base = rowIndex * n;
+      for (let column = 0; column < n; column++) membershipData[base + column] = row[column];
+    }
+    feeds.req_membership = new ort.Tensor("float32", membershipData, [effectiveRows, n]);
+    const requested = fetchPredictionHeads
+      ? [...outputs, ...optionalOutputs.filter((name) => session.outputNames?.includes(name))]
+      : undefined;
+    result = await session.run(feeds, requested);
+    const bio = matrix(result.req_bio_logits, n, 5);
+    if (r === 0) return { bio, support: [], evidence: [] };
+    const support = matrix(result.support_logits, r, 4);
+    let evidence: number[][];
+    let computedNullProbability: number[] | undefined;
+    const rawEvidence = result.evidence_logits;
+    if (rawEvidence?.data.length === r * n) {
+      evidence = matrix(rawEvidence, r, n);
+    } else if (rawEvidence?.data.length === r * (n + 1)) {
+      evidence = matrix(rawEvidence, r, n + 1);
+      computedNullProbability = evidence.map((row) => nullProbabilityForRow(row, resumeStart, n));
+    } else {
+      throw new Error("Unexpected ONNX output dimensions");
+    }
+    const auxiliaryProbability = vector(result.null_evidence_prob, r, "null_evidence_prob");
+    if (auxiliaryProbability && !auxiliaryProbability.every((value) => value >= 0 && value <= 1)) {
+      throw new Error("ONNX returned invalid null evidence probability");
+    }
+    const nullEvidenceProbability = computedNullProbability ?? auxiliaryProbability;
+    const evidenceNullLogits = vector(result.evidence_null_logits, r, "evidence_null_logits");
     return {
-      bio: matrix(result.req_bio_logits, n, 5),
-      support: matrix(result.support_logits, r, 4),
-      evidence: matrix(result.evidence_logits, r, n),
+      bio, support, evidence,
+      ...(nullEvidenceProbability ? { nullEvidenceProbability } : {}),
+      ...(evidenceNullLogits ? { evidenceNullLogits } : {}),
     };
   } finally {
     for (const tensor of new Set([...Object.values(feeds), ...Object.values(result)])) tensor.dispose?.();
@@ -98,6 +150,16 @@ export class OnnxReader implements ReaderBackend {
     return this.windowOverlapTokensOption ?? this.manifest?.windowOverlapTokens;
   }
   get persisted() { return this.isPersisted; }
+  get jdOnlyBio() {
+    const manifest = this.manifest as (ModelManifest & {
+      capabilities?: { jdOnlyBio?: boolean; jdOnlyBioPass?: boolean };
+    }) | undefined;
+    return Boolean(manifest && (
+      manifest.jdOnlyBio === true || manifest.jdOnlyBioPass === true ||
+      manifest.capabilities?.jdOnlyBio === true || manifest.capabilities?.jdOnlyBioPass === true
+    ));
+  }
+  get jdOnlyBioPass() { return this.jdOnlyBio; }
   get calibration() {
     if (!this.manifest) throw new Error("Load the LocalATS reader first");
     return this.manifest.calibration;

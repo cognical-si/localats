@@ -83,6 +83,14 @@ export interface ModelManifest {
   windowMaxTokens?: number;
   windowOverlapTokens?: number;
   reduce_range?: boolean;
+  /** Optional forward-compatibility capability flag. V1 manifests omit it. */
+  jdOnlyBioPass?: boolean;
+  /** Alias accepted for forward-compatible model manifests. */
+  jdOnlyBio?: boolean;
+  /** True when the evidence-span head includes an explicit null-evidence slot. */
+  includeNullSlot?: boolean;
+  /** Support classification head structure ("flat" or "factored"). */
+  supportHeadType?: "flat" | "factored";
   calibration: { temperature: number; classBias: [number, number, number, number] };
 }
 export interface DocumentDiagnostics {
@@ -117,14 +125,58 @@ export interface PreparedDocument {
   uncertainLayout?: boolean;
 }
 export type DocumentInput = string | Blob | ArrayBuffer | Uint8Array | PreparedDocument;
+export interface JobExtractionDiagnostics {
+  jdTokens: number;
+  jdTrimmedFromTokens?: number;
+  resolvedRequirements: number;
+  warnings: string[];
+}
+export interface PreviewEvidenceSpan extends Span {
+  lineNumber: number;
+  source: "rule" | "explicit_denial";
+}
+export interface PreviewFinding {
+  reqId: string;
+  text: string;
+  necessity: Necessity;
+  label: Label;
+  duration?: Duration;
+  evidenceSpans: PreviewEvidenceSpan[];
+  subSkills: Skill[];
+}
+export interface PreviewReport extends Omit<AuditReportV1, "findings"> {
+  findings: PreviewFinding[];
+}
+export interface PreparedJob {
+  readonly normalizedJdSha256: string;
+  readonly modelId: string;
+  readonly modelSha256: string;
+  readonly requirements: Requirement[];
+  readonly diagnostics: JobExtractionDiagnostics;
+  dispose(): void;
+}
+export interface ExtractedJobRequirements extends Array<Requirement> {
+  readonly requirements: Requirement[];
+  readonly diagnostics: JobExtractionDiagnostics;
+  readonly preparedJob?: PreparedJob;
+}
 export interface AuditInput {
   resume: DocumentInput;
   jobDescription: string;
   evaluationDate: string;
   policy?: Policy;
   signal?: AbortSignal;
+  /** Run BIO extraction on JD-only sequences and score each resume window separately. */
+  jdOnlyBioPass?: boolean;
+  /** Bound, verified job extraction returned by extractJobRequirements. */
+  preparedJob?: PreparedJob;
+  /** Reuse resolved requirements produced by extractJobRequirements. */
+  preExtractedRequirements?: Requirement[];
+  /** Alias for preExtractedRequirements. */
+  requirements?: Requirement[];
 }
 export interface LocalATS {
   audit(input: AuditInput): Promise<AuditReportV1>;
+  auditResume?(input: AuditInput): Promise<AuditReportV1>;
   dispose(): Promise<void>;
 }

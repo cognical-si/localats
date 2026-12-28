@@ -233,3 +233,22 @@ it("inspects assets in bounded chunks and detects short, long and same-size corr
   await writeFile(path, Buffer.alloc(fixture.bytes.length, 0x4e));
   await expectIntegrity("failed");
 });
+
+it("accepts v2 ONNX packs and preserves v1.1 compatibility through the default MCP catalog", () => {
+  const store = new ModelPackStore(packConfig(scratch.path));
+  expect(store.defaultPackId()).toBe("localats-v2-24m-tech-en");
+  for (const id of ["localats-v2-24m-tech-en", "localats-v2-68m-tech-en"]) {
+    expect(store.expectedIdentity(id)).toMatchObject({
+      modelId: id,
+      modelVersion: "2.0.0",
+      executionProfileId: "localats-v2-4096-strict",
+      runtime: "node-cpu",
+    });
+  }
+  expect(store.expectedIdentity("localats-v1-32m-tech-en")).toMatchObject({
+    modelId: "localats-v1-32m-tech-en",
+    modelVersion: "1.1.0",
+    executionProfileId: "localats-v1-4096-strict",
+    runtime: "node-cpu",
+  });
+});

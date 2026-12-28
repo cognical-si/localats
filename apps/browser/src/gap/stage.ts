@@ -1,5 +1,5 @@
 import type { Palette } from "./palette";
-import { type GameEvent, type Line, type Skill, type Word, type World } from "./world";
+import { type Line, type Skill, type Word, type World } from "./world";
 
 /* Draws the world. The type is the terrain: letters dip under the cursor, light up once it has run over them, and
    buzzwords come apart a letter at a time. It is drawn clear, over the sky. */
@@ -75,8 +75,6 @@ export class Stage {
 
   reset() {
     this.#cameraY = 0;
-    this.#foot = caps;
-    this.#squash = this.#squashSpeed = this.#lean = 0;
     this.#trail = [];
     this.#letters.clear();
     this.#ripple.at = -9;
@@ -86,7 +84,7 @@ export class Stage {
   }
 
   /** The cursor's physical reactions to what just happened. */
-  react(world: World, event: GameEvent) {
+  react(world: World, event: string) {
     if (event === "land") { this.#squashSpeed = -7; this.#ripple = { x: world.x, at: world.time }; }
     if (event === "jump") this.#squashSpeed = 6;
     if (event === "launch") { this.#squashSpeed = 11; this.#ripple = { x: world.x, at: world.time }; }

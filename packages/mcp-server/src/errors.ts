@@ -40,13 +40,13 @@ function sanitizeDetails({ action, downloadBytes, supportedLanguages, supportedS
   // paths or document text from a lower-level exception.
   const permittedAction = action !== undefined && action.length <= 256
     && (action === "Open Model and select Download pack."
-      || /^Run: localats model install localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*$(?!\s)/.test(action));
+      || /^Run: localats model install localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*$(?!\s)/.test(action));
   return {
     ...(permittedAction && { action }),
     ...(downloadBytes !== undefined && Number.isSafeInteger(downloadBytes) && downloadBytes > 0 && { downloadBytes }),
     ...(supportedLanguages !== undefined && { supportedLanguages: identifiers(supportedLanguages, /^[a-z]{2}$(?!\s)/) }),
     ...(supportedSegments !== undefined && { supportedSegments: identifiers(supportedSegments, /^[a-z0-9]+(?:-[a-z0-9]+)*$(?!\s)/) }),
-    ...(availableModels !== undefined && { availableModels: identifiers(availableModels, /^localats-v1-[a-z0-9]+(?:-[a-z0-9]+)*$(?!\s)/) }),
+    ...(availableModels !== undefined && { availableModels: identifiers(availableModels, /^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*$(?!\s)/) }),
   };
 }
 

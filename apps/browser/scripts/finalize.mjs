@@ -7,9 +7,6 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-const shareImage = "social-preview.png";
-const shareImageSource = new URL(`../../../.github/assets/${shareImage}`, import.meta.url);
-await cp(shareImageSource, join(dist, shareImage));
 const runtime = dirname(require.resolve("onnxruntime-web"));
 const ortVersion = "1.22.0";
 const runtimeTarget = join(dist, "runtime", ortVersion);
@@ -30,16 +27,11 @@ await cp(join(dirname(fflate), "..", "LICENSE"), join(licenses, "fflate.txt"));
 
 // The two app origins are the only functional HTTPS URLs. Other literals
 // are scoped to upstream notices, feature tests, and runtime diagnostics.
-const origins = new Set(["https://models.localats.com", "https://localats.com"]);
+const origins = new Set(["https://models.localats.com", "https://localats.com", "https://app.localats.com"]);
 const allowedUrls = new Set(["https://github.com/cognical-si/localats"]);
 const documentUrls = new Map([
-  ["index.html", new Set([
-    "https://app.localats.com/",
-    `https://app.localats.com/${shareImage}`,
-    "https://cognical.si/",
-  ])],
-  [".well-known/security.txt", new Set(["https://app.localats.com/.well-known/security.txt"])],
   ["humans.txt", new Set(["https://app.localats.com/", "https://cognical.si/"])],
+  [".well-known/security.txt", new Set(["https://app.localats.com/.well-known/security.txt"])],
 ]);
 const pdfCoreJs = new Set([
   "https://a",
@@ -114,12 +106,15 @@ function checkUrls(path, buffer) {
   }
 }
 
-// Serve the same game as a shareable page and cache that successful response for offline play.
+// The host answers /404.html with an error or a redirect, which a service worker can't keep. The same page at /play/
+// is a plain 200: a link to share, and the page to show for a lost address when offline.
 await mkdir(join(dist, "play"), { recursive: true });
 await cp(join(dist, "404.html"), join(dist, "play", "index.html"));
 
 const paths = (await readdir(dist, { recursive: true, withFileTypes: true }))
-  .filter((item) => item.isFile() && !["_headers", "sw.js", "404.html", shareImage, "security.txt", "humans.txt"].includes(item.name))
+  .filter((item) => item.isFile()
+    && !["_headers", "sw.js", "404.html", "og.jpg"].includes(item.name)
+    && !/^ort\.webgpu\.min-[\w-]+\.js$/.test(item.name))
   .map((item) => join(item.parentPath, item.name).slice(dist.length))
   .sort();
 const template = await readFile(new URL("./sw.js", import.meta.url), "utf8");
@@ -131,12 +126,26 @@ const source = template.replace("__SHELL_VERSION__", `localats-shell-${build}`)
   .replace("__ASSET_LIST__", JSON.stringify(urls));
 await writeFile(join(dist, "sw.js"), source);
 let bytes = 0;
+let coreWasmFound = false;
+const sdkCoreWasm = await readFile(new URL("./core/generated/core_bg.wasm", sdkEntry));
+const expectedCoreWasmSha = createHash("sha256").update(sdkCoreWasm).digest("hex");
 for (const file of await readdir(dist, { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue;
   const filename = join(file.parentPath, file.name);
+  const rel = filename.slice(dist.length);
   const buffer = await readFile(filename);
-  checkUrls(filename.slice(dist.length), buffer);
+  if (/^assets\/core_bg-[\w-]+\.wasm$/.test(rel)) {
+    const actualSha = createHash("sha256").update(buffer).digest("hex");
+    if (buffer.byteLength !== sdkCoreWasm.byteLength || actualSha !== expectedCoreWasmSha) {
+      throw new Error(`Bundled deterministic WASM core failed integrity check: ${rel}`);
+    }
+    coreWasmFound = true;
+  }
+  checkUrls(rel, buffer);
   bytes += buffer.byteLength;
+}
+if (!coreWasmFound) {
+  throw new Error("Bundled deterministic WASM core asset (assets/core_bg-*.wasm) missing from dist");
 }
 if (bytes >= 25_000_000) throw new Error(`Offline checker exceeds its 25 MB budget: ${bytes} bytes`);
 console.log(`Offline checker: ${bytes.toLocaleString("en-US")} bytes`);
