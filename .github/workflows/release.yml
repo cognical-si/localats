@@ -8,14 +8,12 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  release:
+  validate-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: pypi
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -26,7 +24,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
-      - name: Check tag, versions, and provenance source
+      - name: Check tag, cross-ecosystem versions, provenance source, and conformance checksums
         env:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: |
@@ -37,11 +35,23 @@ jobs:
 
           tag = os.environ["GITHUB_REF_NAME"]
           if os.environ["GITHUB_REF_TYPE"] != "tag" or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-              raise SystemExit("The release requires a stable version tag.")
+              raise SystemExit("The release requires a stable version tag (vX.Y.Z).")
           if os.environ["REPOSITORY_PRIVATE"] != "false":
               raise SystemExit("npm provenance requires a public source repository.")
           version = tag[1:]
           repository = "git+https://github.com/" + os.environ["GITHUB_REPOSITORY"] + ".git"
+
+          # Rust core, WASM bridge, and Python PyO3 crates
+          for path, expected_name in (
+              ("packages/sdk-rs/Cargo.toml", "localats"),
+              ("packages/sdk-wasm/Cargo.toml", "localats-wasm"),
+              ("packages/sdk-py/Cargo.toml", "localats-python"),
+          ):
+              pkg = tomllib.loads(Path(path).read_text())["package"]
+              if pkg["name"] != expected_name or pkg["version"] != version:
+                  raise SystemExit(f"{path} name or version does not match {expected_name}@{version}.")
+
+          # TypeScript SDK & MCP server
           for directory, name in (("sdk-ts", "@cognical/localats"), ("mcp-server", "@cognical/localats-mcp")):
               path = f"packages/{directory}/package.json"
               package = json.loads(Path(path).read_text())
@@ -51,40 +61,269 @@ jobs:
                   raise SystemExit(f"{path} repository does not match the provenance source.")
               if directory == "mcp-server" and package["dependencies"]["@cognical/localats"] != version:
                   raise SystemExit("The MCP SDK dependency must exactly match the release version.")
+
+          # Python project & package version
           project = tomllib.loads(Path("packages/sdk-py/pyproject.toml").read_text())["project"]
           init = Path("packages/sdk-py/localats/__init__.py").read_text()
           python_version = re.search(r'^__version__\s*=\s*["\x27]([^"\x27]+)["\x27]\s*$', init, re.M)
           if project["name"] != "localats" or project["version"] != version or not python_version or python_version[1] != version:
               raise SystemExit("The Python project and SDK versions must both match the release tag.")
           PY
+          (cd packages/spec/conformance && sha256sum -c SHA256SUMS)
+
+  rust-package:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain and wasm32 target
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --component clippy,rustfmt
+          rustup target add wasm32-unknown-unknown
+      - name: Test, lint, and verify crate packaging
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path packages/sdk-rs/Cargo.toml --all-features --locked -- --test-threads=1
+          cargo clippy --manifest-path packages/sdk-rs/Cargo.toml --all-features --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path packages/sdk-rs/Cargo.toml --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path packages/sdk-rs/Cargo.toml --no-deps --all-features --locked
+          cargo package --manifest-path packages/sdk-rs/Cargo.toml --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-crate
+          path: target/package/localats-*.crate
+          if-no-files-found: error
+
+  wasm-and-npm:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust wasm32 target and pinned wasm-bindgen-cli
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.100
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: npm
           registry-url: https://registry.npmjs.org
-      - name: Build, test, and check release artifacts
-        id: verify
+      - name: Build deterministic WASM core, TS SDK, MCP server, and Browser app
         env:
-          LOCALATS_PARITY_PYTHON: python3
           ONNXRUNTIME_NODE_INSTALL: skip
-          PYTHONPATH: packages/sdk-py
-          PIP_DISABLE_PIP_VERSION_CHECK: "1"
         run: |
           set -euo pipefail
-          python3 -m pip install build twine jsonschema 'onnxruntime==1.22.0'
           npm ci
+          npm run build:wasm -w @cognical/localats
           npm run build
+          npm test -w @cognical/localats
           npm test
-          python3 -m unittest discover -s packages/sdk-py/conformance_tests
-          (cd packages/spec/conformance && sha256sum -c SHA256SUMS)
-          python3 -m build packages/sdk-py --outdir dist-py
-          python3 -m twine check --strict dist-py/*
-      - name: Publish and verify the npm packages in dependency order
-        timeout-minutes: 12
+          mkdir -p dist-npm
+          npm pack --workspace @cognical/localats --pack-destination dist-npm
+          npm pack --workspace @cognical/localats-mcp --pack-destination dist-npm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-tarballs
+          path: dist-npm/*.tgz
+          if-no-files-found: error
+
+  python-wheels:
+    needs: validate-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64
+            manylinux: "2_28"
+          - os: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: "2_28"
+          - os: macos-15
+            target: aarch64
+            manylinux: ""
+          - os: macos-15-intel
+            target: x86_64
+            manylinux: ""
+          - os: windows-latest
+            target: x64
+            manylinux: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Build abi3 wheel with maturin
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          working-directory: packages/sdk-py
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist-py
+          sccache: false
+      - name: Smoke-test installed abi3 wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv wheel-venv
+          if [[ -f wheel-venv/Scripts/python.exe ]]; then
+            PY=wheel-venv/Scripts/python.exe
+          else
+            PY=wheel-venv/bin/python
+          fi
+          "$PY" -m pip install --no-deps packages/sdk-py/dist-py/*.whl
+          "$PY" -m pip install jsonschema
+          "$PY" -c "import localats, localats._localats_core as core; print('Loaded:', core.__file__)"
+          "$PY" -m unittest discover -s packages/sdk-py/conformance_tests -t packages/sdk-py/conformance_tests
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: packages/sdk-py/dist-py/*.whl
+          if-no-files-found: error
+
+  python-sdist:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Build sdist and verify isolated rebuild
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'maturin>=1.9,<2' twine
+          mkdir -p dist-sdist
+          (cd packages/sdk-py && maturin sdist --out ../../dist-sdist)
+          twine check --strict dist-sdist/*.tar.gz
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf dist-sdist/*.tar.gz -C "$tmp"
+          src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          (cd "$src" && maturin build --release --interpreter python3 --out "$tmp/rebuilt")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: python-sdist
+          path: dist-sdist/*.tar.gz
+          if-no-files-found: error
+
+  verify-all-artifacts:
+    needs: [rust-package, wasm-and-npm, python-wheels, python-sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Collect and verify Python distributions
+        run: |
+          set -euo pipefail
+          python3 -m pip install twine
+          mkdir -p dist-py
+          find artifacts -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec cp {} dist-py/ \;
+          ls -lh dist-py
+          twine check --strict dist-py/*
+          (cd dist-py && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-python-dist
+          path: dist-py/*
+          if-no-files-found: error
+
+  publish-crates:
+    needs: verify-all-artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Publish localats crate to crates.io (idempotent)
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          http_code="$(curl -sS -o /dev/null -w '%{http_code}' -A 'localats-release-ci' "https://crates.io/api/v1/crates/localats/${version}")"
+          if [[ "$http_code" == "200" ]]; then
+            echo "localats@${version} is already published on crates.io."
+            exit 0
+          fi
+          if [[ "$http_code" != "404" ]]; then
+            printf 'Unexpected crates.io HTTP status %s while checking localats@%s.\n' "$http_code" "$version" >&2
+            exit 1
+          fi
+          test -n "$CARGO_REGISTRY_TOKEN"
+          cargo publish --manifest-path packages/sdk-rs/Cargo.toml --locked
+
+  publish-npm:
+    needs: verify-all-artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust wasm32 target and pinned wasm-bindgen-cli
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.100
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - name: Build and publish npm packages in dependency order
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           set -euo pipefail
+          npm ci
+          npm run build:wasm -w @cognical/localats
+          npm run build
+          npm test -w @cognical/localats
+
           version="${GITHUB_REF_NAME#v}"
           registry_errors="$(mktemp)"
           trap 'rm -f "$registry_errors"' EXIT
@@ -114,10 +353,10 @@ jobs:
             fi
             test -n "$NODE_AUTH_TOKEN"
             npm publish --workspace "$package" --registry=https://registry.npmjs.org --access public --provenance
-            for ((attempt=0; attempt<36; attempt++)); do
+            for ((attempt=0; attempt<18; attempt++)); do
               if published "$package"; then return 0; else status=$?; fi
               if [[ "$status" != 1 ]]; then return "$status"; fi
-              sleep 10
+              sleep 5
             done
             printf 'Published version did not become visible for %s.\n' "$package" >&2
             return 1
@@ -127,23 +366,50 @@ jobs:
           publish_once '@cognical/localats-mcp'
           published '@cognical/localats'
           published '@cognical/localats-mcp'
+
+  publish-pypi:
+    needs: verify-all-artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-python-dist
+          path: dist-py
       - name: Publish Python distributions with Trusted Publishing
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist-py
           skip-existing: true
-      - name: Attach the Python distributions and checksums to the GitHub release
+
+  finalize-release:
+    needs: [publish-crates, publish-npm, publish-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-python-dist
+          path: dist-py
+      - name: Attach Python distributions and checksums to GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          (cd dist-py && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" dist-py/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$tag" dist-py/* --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "LocalATS ${tag#v}" \
-              --notes "LocalATS SDK, local MCP server and CLI, and the Python SDK and CLI. The attached Python distributions include SHA-256 checksums."
+              --notes "LocalATS unified Rust core crate, TypeScript SDK and local MCP server/CLI (with bundled deterministic WASM core), and Python SDK/CLI (with native PyO3 abi3 wheels and sdist). Attached Python distributions include SHA-256 checksums."
           fi
