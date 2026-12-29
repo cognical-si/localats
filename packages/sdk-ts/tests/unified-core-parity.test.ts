@@ -123,7 +123,7 @@ describe("unified Rust/WASM deterministic core parity", () => {
   });
 
   it("throws real JS Error instances from WASM, catches in-place mutation, and fixes UTF-16 copy overlap", async () => {
-    // Carbon H-1: WASM errors must be Error instances with .message
+    // WASM errors must be Error instances with non-empty .message
     let caught: unknown;
     try {
       parseTimeline("Built Python", "not-a-date");
@@ -133,7 +133,7 @@ describe("unified Rust/WASM deterministic core parity", () => {
     expect(caught).toBeInstanceOf(Error);
     expect((caught as Error).message.length).toBeGreaterThan(0);
 
-    // Carbon H-2 / Astra M2: mutating extracted array in place must not silently score original PreparedJob
+    // Mutating extracted array in place must not silently score original PreparedJob
     const job = "Requirements:\n- Experience with Python\n- Experience with Redis";
     const resume = "Experience:\n- Built Python and Redis services in production (2020 - Present).";
     const reader = new MockReader(tokenizer);
@@ -242,6 +242,45 @@ describe("unified Rust/WASM deterministic core parity", () => {
       },
       async release() {},
     };
+    // Overwriting preparedJob.requirements at runtime must fail (non-writable property).
+    const frozenHandle = await extractJobRequirements(job, reader, tokenizer);
+    try {
+      expect(() => {
+        (frozenHandle.preparedJob as unknown as { requirements: unknown }).requirements = [];
+      }).toThrow(TypeError);
+    } finally {
+      frozenHandle.preparedJob?.dispose();
+    }
+
+    // URL-only loadPack must reject spoofed manifests claiming a reserved catalog model ID.
+    const origFetch = globalThis.fetch;
+    try {
+      const spoofedBytes = new Uint8Array([1, 2, 3]);
+      const spoofedDigest = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", spoofedBytes)),
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join("");
+      const spoofedManifest = {
+        schemaVersion: "localats.model.v1",
+        id: "localats-v2-24m-tech-en",
+        version: "2.0.0",
+        filename: "localats-v2-24m-tech-en.onnx",
+        bytes: spoofedBytes.byteLength,
+        sha256: spoofedDigest,
+        maxTokens: 4096,
+        calibration: { temperature: 1, classBias: [0, 0, 0, 0] },
+      };
+      globalThis.fetch = (async () => new Response(JSON.stringify(spoofedManifest), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+      const { loadPack } = await import("../src/runtime/pack-store.js");
+      await expect(loadPack({ baseUrl: "https://models.example.test/spoof/" }))
+        .rejects.toThrow("does not match pinned catalog manifest");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
     await expect(runReader(fakeOrt as never, missingNullSession as never, {
       inputIds: [1, 3, 3, 2, 3, 3, 3, 2],
       resumeStart: 4,

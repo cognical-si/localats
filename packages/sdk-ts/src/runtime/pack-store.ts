@@ -1,4 +1,6 @@
 import type { ModelManifest } from "../types.js";
+import { V2_PACK_CATALOG } from "../catalog/default-catalog.js";
+import type { AvailablePack } from "../catalog/default-catalog.js";
 
 export interface PackSource {
   baseUrl?: string;
@@ -100,6 +102,31 @@ async function fetchPack(url: string, signal?: AbortSignal) {
 const MAX_MANIFEST_BYTES = 1 * 1024 * 1024;
 const MAX_TOKENIZER_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_WASM_BYTES = 32 * 1024 * 1024;
+const MAX_BROWSER_MODEL_BYTES = 512 * 1024 * 1024;
+
+function verifyReservedCatalogManifest(
+  manifest: ModelManifest,
+  pinned: ModelManifest | undefined,
+): AvailablePack | undefined {
+  const reservedIds = new Set<string>(V2_PACK_CATALOG.map((entry) => entry.id));
+  const availableMatch = V2_PACK_CATALOG.find(
+    (entry): entry is AvailablePack =>
+      entry.status === "available" && entry.id === manifest.id && entry.version === manifest.version,
+  );
+  if (!pinned && reservedIds.has(manifest.id)) {
+    if (!availableMatch) {
+      throw integrityFailed(`Unrecognized or unpinned version for reserved catalog model ${manifest.id}@${manifest.version}`);
+    }
+    if (!sameManifest(availableMatch.manifest, manifest)) {
+      throw integrityFailed(`Manifest for known model ${manifest.id}@${manifest.version} does not match pinned catalog manifest`);
+    }
+    return availableMatch;
+  }
+  if (availableMatch && sameManifest(availableMatch.manifest, manifest)) {
+    return availableMatch;
+  }
+  return undefined;
+}
 
 async function readResponseBounded(response: Response, maxBytes: number, label: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   const declared = response.headers.get("Content-Length");
@@ -117,17 +144,22 @@ async function readResponseBounded(response: Response, maxBytes: number, label: 
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let completed = false;
   try {
     for (;;) {
       signal?.throwIfAborted();
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        completed = true;
+        break;
+      }
       total += value.byteLength;
       if (total > maxBytes) throw integrityFailed(`${label} exceeds its size limit`);
       chunks.push(value);
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    if (!completed) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
   const combined = new Uint8Array(total);
   let offset = 0;
@@ -219,8 +251,11 @@ async function loadPackManifestWithStatus(source: PackSource, signal?: AbortSign
       if (cacheOnly && manifest.id !== pinned.id) throw modelNotReady();
       throw integrityFailed("Cached manifest differs from the pinned manifest");
     }
+    verifyReservedCatalogManifest(manifest, pinned);
   }, MAX_MANIFEST_BYTES, undefined, cacheOnly);
-  return { manifest: parseManifestBytes(bytes), persisted };
+  const manifest = parseManifestBytes(bytes);
+  verifyReservedCatalogManifest(manifest, pinned);
+  return { manifest, persisted };
 }
 
 export async function loadPackManifest(source: PackSource, signal?: AbortSignal, cacheOnly = false) {
@@ -250,10 +285,14 @@ export async function getCachedModelManifest(baseUrl: string, pinnedManifest?: M
     const manifest = validateManifest(
       pinnedManifest ?? parseManifestBytes(await readResponseBounded(manifestResponse!, MAX_MANIFEST_BYTES, "model_manifest.json")),
     );
+    const catalogEntry = verifyReservedCatalogManifest(manifest, pinnedManifest);
+    if (manifest.bytes > MAX_BROWSER_MODEL_BYTES) return undefined;
     if (manifest.tokenizerSha256) {
       const tokenizerResponse = await cache?.match(url(baseUrl, "tokenizer.json"));
       if (!tokenizerResponse) return undefined;
-      const tokenizerBytes = await readResponseBounded(tokenizerResponse, MAX_TOKENIZER_BYTES, "tokenizer.json");
+      const tokLimit = catalogEntry?.tokenizerBytes ?? MAX_TOKENIZER_BYTES;
+      const tokenizerBytes = await readResponseBounded(tokenizerResponse, tokLimit, "tokenizer.json");
+      if (catalogEntry?.tokenizerBytes !== undefined && tokenizerBytes.byteLength !== catalogEntry.tokenizerBytes) return undefined;
       if (await sha256(tokenizerBytes) !== manifest.tokenizerSha256) return undefined;
       parseTokenizerBytes(tokenizerBytes);
     }
@@ -267,7 +306,7 @@ export async function getCachedModelManifest(baseUrl: string, pinnedManifest?: M
     const packs = await globalThis.caches?.open("localats-v1-packs").catch(() => undefined);
     const entry = await packs?.match(url(baseUrl, key));
     if (!entry) return undefined;
-    const bytes = await entry.arrayBuffer();
+    const bytes = await readResponseBounded(entry, manifest.bytes, manifest.filename);
     if (bytes.byteLength !== manifest.bytes || await sha256(bytes) !== manifest.sha256) return undefined;
     return manifest;
   } catch {
@@ -280,6 +319,10 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
   signal?.throwIfAborted();
   const manifestResult = await loadPackManifestWithStatus(source, signal, cacheOnly);
   const manifest = manifestResult.manifest;
+  const catalogEntry = verifyReservedCatalogManifest(manifest, source.manifest ? validateManifest(source.manifest) : undefined);
+  if (manifest.bytes > MAX_BROWSER_MODEL_BYTES) {
+    throw integrityFailed("Model size exceeds browser pack limit");
+  }
   let manifestPersisted = manifestResult.persisted;
   if (!manifest.filename.endsWith(".onnx")) throw new Error("Expected an ONNX model pack");
   if (cacheOnly && !manifest.tokenizerSha256) throw integrityFailed("Cached manifest has no tokenizer digest");
@@ -307,11 +350,15 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
     if (!bytes) {
       const entry = cacheOnly ? await cachedResponse(weightsCache, address) : await cache?.match(address).catch(() => undefined);
       if (entry) {
-        const candidate = await entry.arrayBuffer();
-        if (await verified(candidate)) {
-          bytes = candidate;
-          persisted = true;
-        } else if (cacheOnly) throw integrityFailed("Cached model SHA-256 or size mismatch");
+        try {
+          const candidate = await readResponseBounded(entry, manifest.bytes, manifest.filename, signal);
+          if (await verified(candidate)) {
+            bytes = candidate;
+            persisted = true;
+          } else if (cacheOnly) throw integrityFailed("Cached model SHA-256 or size mismatch");
+        } catch (error) {
+          if (cacheOnly) throw error instanceof PackLoadError ? error : integrityFailed("Cached model SHA-256 or size mismatch");
+        }
       }
     }
     if (!bytes && cacheOnly) throw modelNotReady();
@@ -368,10 +415,14 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
       data = buffer(source.tokenizerBytes);
       if (manifest.tokenizerSha256 && await sha256(data) !== manifest.tokenizerSha256) throw new Error("Tokenizer SHA-256 mismatch");
     } else if (baseUrl) {
+      const tokLimit = catalogEntry?.tokenizerBytes ?? MAX_TOKENIZER_BYTES;
       const tokResult = await metadataBytes(baseUrl, "tokenizer.json", signal, async (raw) => {
+        if (catalogEntry?.tokenizerBytes !== undefined && raw.byteLength !== catalogEntry.tokenizerBytes) {
+          throw integrityFailed("Tokenizer size mismatch");
+        }
         parseTokenizerBytes(raw);
         if (manifest.tokenizerSha256 && await sha256(raw) !== manifest.tokenizerSha256) throw new Error("Tokenizer SHA-256 mismatch");
-      }, MAX_TOKENIZER_BYTES, manifest.tokenizerSha256, cacheOnly);
+      }, tokLimit, manifest.tokenizerSha256, cacheOnly);
       data = tokResult.bytes;
       tokenizerPersisted = tokResult.persisted;
     } else throw new Error("Pass tokenizerJson, tokenizerBytes, or a model base URL");

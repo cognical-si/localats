@@ -637,24 +637,57 @@ fn audit_copy_json(
     serde_json::to_string(&copy).map_err(json_err)
 }
 
+fn default_copy_kind() -> localats::types::CopyKind {
+    localats::types::CopyKind::Verbatim
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireCopiedSpanIn {
+    quote: String,
+    char_start: usize,
+    char_end: usize,
+    #[serde(default = "default_copy_kind")]
+    kind: localats::types::CopyKind,
+}
+
 #[pyfunction]
 fn flagged_copy_has_independent_evidence_json(
     spans_json: &str,
     copied_json: &str,
 ) -> PyResult<bool> {
     let raw_spans: Vec<WireCopySpanRef> = serde_json::from_str(spans_json).map_err(json_err)?;
-    let spans: Vec<EvidenceSpan> = raw_spans
-        .into_iter()
-        .map(|s| EvidenceSpan {
+    let mut spans: Vec<EvidenceSpan> = Vec::with_capacity(raw_spans.len());
+    for s in raw_spans {
+        if s.char_start > s.char_end {
+            return Err(PyValueError::new_err(
+                "Evidence span start must not exceed end",
+            ));
+        }
+        spans.push(EvidenceSpan {
             quote: s.quote,
             char_start: s.char_start,
             char_end: s.char_end,
             line_number: 1,
             attention_mass: s.attention_mass,
             source: localats::types::EvidenceSource::Neural,
-        })
-        .collect();
-    let copied: Vec<CopiedSpan> = serde_json::from_str(copied_json).map_err(json_err)?;
+        });
+    }
+    let copied_in: Vec<WireCopiedSpanIn> = serde_json::from_str(copied_json).map_err(json_err)?;
+    let mut copied: Vec<CopiedSpan> = Vec::with_capacity(copied_in.len());
+    for c in copied_in {
+        if c.char_start > c.char_end {
+            return Err(PyValueError::new_err(
+                "Copied span start must not exceed end",
+            ));
+        }
+        copied.push(CopiedSpan {
+            quote: c.quote,
+            char_start: c.char_start,
+            char_end: c.char_end,
+            kind: c.kind,
+        });
+    }
     Ok(flagged_copy_has_independent_evidence(&spans, &copied))
 }
 

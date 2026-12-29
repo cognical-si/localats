@@ -116,6 +116,14 @@ _V1_PACK_CATALOG = (
     ),
 )
 _DEFAULT_PACK_CATALOG = (*_V2_PACK_CATALOG, *_V1_PACK_CATALOG)
+_CANONICAL_PACK_CATALOG_JSON = json.dumps(_DEFAULT_PACK_CATALOG)
+
+
+def canonical_pack_catalog():
+    """Return a fresh copy of the immutable shipped pack catalog for integrity checks."""
+    return json.loads(_CANONICAL_PACK_CATALOG_JSON)
+
+
 V1_PACK_CATALOG = deepcopy(_V1_PACK_CATALOG)
 V2_PACK_CATALOG = deepcopy(_DEFAULT_PACK_CATALOG)
 DEFAULT_PACK_CATALOG = deepcopy(_DEFAULT_PACK_CATALOG)

@@ -149,11 +149,14 @@ jobs:
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           sdk_tgz="$(realpath dist-npm/cognical-localats-[0-9]*.tgz)"
+          mcp_tgz="$(realpath dist-npm/cognical-localats-mcp-[0-9]*.tgz)"
           (
             cd "$tmp"
             npm init -y >/dev/null
-            npm install --ignore-scripts --no-audit --no-fund "$sdk_tgz"
+            npm install --ignore-scripts --no-audit --no-fund "$sdk_tgz" "$mcp_tgz"
             node --input-type=module -e "import { normalizeText } from '@cognical/localats'; import { auditPreview } from '@cognical/localats/rules'; if (normalizeText('ﬁle') !== 'file') throw new Error('normalize failed'); const r = auditPreview({ resume: 'Built Python in production.', jobDescription: 'Required\n- Python', evaluationDate: '2026-12-18' }); if (r.schemaVersion !== 'localats.preview.v1') throw new Error('bad preview schema');"
+            ./node_modules/.bin/localats --help >/dev/null
+            test -x ./node_modules/.bin/localats-mcp
           )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -244,7 +247,7 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           tar -xzf dist-sdist/*.tar.gz -C "$tmp"
           src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-          (cd "$src" && maturin build --release --interpreter python3 --out "$tmp/rebuilt")
+          (cd "$src" && maturin build --release --locked --interpreter python3 --out "$tmp/rebuilt")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: python-sdist
@@ -306,6 +309,9 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
       - name: Collect and verify Python distributions separately from checksums
         run: |
           set -euo pipefail
@@ -315,6 +321,73 @@ jobs:
           ls -lh dist-py
           twine check --strict dist-py/*.whl dist-py/*.tar.gz
           (cd dist-py && sha256sum -- *.whl *.tar.gz > ../dist-py-meta/SHA256SUMS)
+      - name: Read-only coordinated preflight across crates.io, npm, and PyPI
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          # 1. Verify crates.io has either 404 or matching checksum.
+          (cd artifacts/rust-crate && sha256sum -c SHA256SUMS)
+          crate_sha="$(awk '{print $1}' artifacts/rust-crate/SHA256SUMS)"
+          crate_meta="$(mktemp)"
+          trap 'rm -f "$crate_meta"' EXIT
+          crate_code="$(curl -sS -o "$crate_meta" -w '%{http_code}' -A 'localats-release-ci' "https://crates.io/api/v1/crates/localats/${version}")"
+          if [[ "$crate_code" == "200" ]]; then
+            pub_sha="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"]["checksum"])' "$crate_meta")"
+            if [[ "$pub_sha" != "$crate_sha" ]]; then
+              printf 'Preflight failed: crates.io localats@%s has divergent checksum (%s != %s).\n' "$version" "$pub_sha" "$crate_sha" >&2
+              exit 1
+            fi
+          elif [[ "$crate_code" != "404" ]]; then
+            printf 'Preflight failed: unexpected crates.io HTTP %s.\n' "$crate_code" >&2
+            exit 1
+          fi
+          # 2. Verify npm has either 404 or matching dist.integrity for BOTH packages.
+          (cd artifacts/npm-tarballs && sha256sum -c SHA256SUMS)
+          npm_err="$(mktemp)"
+          trap 'rm -f "$crate_meta" "$npm_err"' EXIT
+          for pair in "@cognical/localats:artifacts/npm-tarballs/cognical-localats-${version}.tgz" "@cognical/localats-mcp:artifacts/npm-tarballs/cognical-localats-mcp-${version}.tgz"; do
+            pkg="${pair%%:*}"
+            tgz="${pair#*:}"
+            expected_sri="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+            if pub_sri="$(npm view "$pkg@$version" dist.integrity --json --registry=https://registry.npmjs.org --userconfig=/dev/null --fetch-retries=0 --fetch-timeout=15000 2>"$npm_err")"; then
+              if [[ "$pub_sri" != "\"$expected_sri\"" ]]; then
+                printf 'Preflight failed: npm %s@%s has divergent integrity (%s != "%s").\n' "$pkg" "$version" "$pub_sri" "$expected_sri" >&2
+                exit 1
+              fi
+            elif ! grep -Eq '(^|[[:space:]])E404([[:space:]]|$)' "$npm_err"; then
+              printf 'Preflight failed: npm registry check error for %s@%s.\n' "$pkg" "$version" >&2
+              exit 1
+            fi
+          done
+          # 3. Verify PyPI has either 404 or only expected files with matching SHA-256 digests.
+          python3 - "$version" dist-py-meta/SHA256SUMS <<'PY'
+          import json, sys, urllib.error, urllib.request
+          version, sums_path = sys.argv[1], sys.argv[2]
+          expected = {}
+          with open(sums_path, "r", encoding="utf-8") as fh:
+              for line in fh:
+                  line = line.strip()
+                  if line:
+                      digest, fname = line.split(None, 1)
+                      expected[fname.lstrip("*")] = digest
+          url = f"https://pypi.org/pypi/localats/{version}/json"
+          try:
+              with urllib.request.urlopen(url, timeout=15) as resp:
+                  payload = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as err:
+              if err.code == 404:
+                  print(f"Preflight OK: localats=={version} not yet on PyPI.")
+                  sys.exit(0)
+              raise SystemExit(f"Preflight failed: unexpected PyPI HTTP {err.code}")
+          published = {u["filename"]: u["digests"]["sha256"] for u in payload.get("urls", [])}
+          unexpected = sorted(set(published) - set(expected))
+          if unexpected:
+              raise SystemExit(f"Preflight failed: unexpected files on PyPI: {unexpected}")
+          for fname, digest in published.items():
+              if expected[fname] != digest:
+                  raise SystemExit(f"Preflight failed: PyPI digest mismatch for {fname}: {digest} != {expected[fname]}")
+          print(f"Preflight OK: {len(published)} existing PyPI files match expected digests.")
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verified-python-dist
@@ -529,6 +602,9 @@ jobs:
                   with urllib.request.urlopen(url, timeout=15) as resp:
                       payload = json.loads(resp.read().decode("utf-8"))
                   published = {u["filename"]: u["digests"]["sha256"] for u in payload.get("urls", [])}
+                  unexpected = sorted(set(published) - set(expected))
+                  if unexpected:
+                      raise SystemExit(f"Unexpected extra files published on PyPI: {unexpected}")
                   missing = [f for f in expected if f not in published]
                   if missing:
                       last_err = f"Missing files on PyPI: {missing}"
@@ -577,14 +653,39 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             existing_dir="$(mktemp -d)"
             trap 'rm -rf "$existing_dir"' EXIT
-            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$existing_dir" >/dev/null 2>&1; then
-              if ! cmp -s "$existing_dir/SHA256SUMS" dist-py/SHA256SUMS; then
-                printf 'Existing GitHub release %s has divergent SHA256SUMS; refusing to overwrite.\n' "$tag" >&2
+            mapfile -t existing_names < <(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if (( ${#existing_names[@]} > 0 )); then
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$existing_dir"
+            fi
+            for name in "${existing_names[@]}"; do
+              if [[ ! -f "dist-py/$name" ]]; then
+                printf 'Existing GitHub release %s contains unexpected asset %s; refusing to finalize.\n' "$tag" "$name" >&2
                 exit 1
               fi
-              echo "GitHub release ${tag} already contains matching SHA256SUMS."
-            else
-              gh release upload "$tag" dist-py/* --repo "$GITHUB_REPOSITORY"
+              if ! cmp -s "$existing_dir/$name" "dist-py/$name"; then
+                printf 'Existing GitHub release %s has divergent asset %s; refusing to overwrite.\n' "$tag" "$name" >&2
+                exit 1
+              fi
+            done
+            missing_dists=()
+            for path in dist-py/*.whl dist-py/*.tar.gz; do
+              [[ -e "$path" ]] || continue
+              base="$(basename "$path")"
+              if [[ ! -f "$existing_dir/$base" ]]; then
+                missing_dists+=("$path")
+              fi
+            done
+            if (( ${#missing_dists[@]} > 0 )); then
+              gh release upload "$tag" "${missing_dists[@]}" --repo "$GITHUB_REPOSITORY"
+            fi
+            if [[ ! -f "$existing_dir/SHA256SUMS" ]]; then
+              gh release upload "$tag" dist-py/SHA256SUMS --repo "$GITHUB_REPOSITORY"
+            fi
+            mapfile -t final_names < <(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)
+            mapfile -t expected_names < <(find dist-py -maxdepth 1 -type f -exec basename {} \; | sort)
+            if [[ "${final_names[*]}" != "${expected_names[*]}" ]]; then
+              printf 'Final GitHub release assets mismatch for %s.\n' "$tag" >&2
+              exit 1
             fi
           else
             gh release create "$tag" dist-py/* --repo "$GITHUB_REPOSITORY" --verify-tag \

@@ -407,7 +407,11 @@ def audit(
         and (_backend_jd_only_bio(backend) if jd_only_bio_pass is None else jd_only_bio_pass)
     )
     window_max = getattr(backend, "window_max_tokens", None)
+    if window_max is None:
+        window_max = getattr(backend, "windowMaxTokens", None)
     window_overlap = getattr(backend, "window_overlap_tokens", None)
+    if window_overlap is None:
+        window_overlap = getattr(backend, "windowOverlapTokens", None)
     config = {
         "modelInfo": backend.get_info(),
         "maxTokens": int(backend.max_tokens),

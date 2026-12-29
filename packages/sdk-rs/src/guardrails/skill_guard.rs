@@ -653,6 +653,19 @@ pub(crate) fn dedup_skill_groups(
 /// Parse `requirement` into CNF groups preserving version constraints on each alternative
 /// independently (so `"Java 11 or Java 17"` keeps both versions in order-independent fashion).
 pub(crate) fn required_skill_groups_versioned(requirement: &str) -> Vec<Vec<VersionedSkillItem>> {
+    let peeled = peel_outer_parens(requirement);
+    let clauses = crate::guardrails::credential_guard::split_mandatory_clause_boundaries(peeled);
+    if clauses.len() >= 2 {
+        let mut combined = Vec::new();
+        for clause in clauses {
+            combined.extend(required_skill_groups_versioned_clause(clause));
+        }
+        return dedup_skill_groups(combined);
+    }
+    required_skill_groups_versioned_clause(requirement)
+}
+
+fn required_skill_groups_versioned_clause(requirement: &str) -> Vec<Vec<VersionedSkillItem>> {
     let scrubbed = OR_MORE_PHRASE_RE.replace_all(requirement, "");
     let mut hits = match_tech_skills_for_guardrails(&scrubbed);
     if hits.is_empty() {
@@ -711,6 +724,30 @@ pub(crate) fn required_skill_groups_versioned(requirement: &str) -> Vec<Vec<Vers
                     if DISJUNCT_GAP_RE.is_match(gap) {
                         has_disjunct = true;
                         break;
+                    }
+                }
+                // Recognize trailing Oxford-comma disjunctions where the final `or` item is a
+                // non-tech-skill credential/degree (`"Experience with Python, Java, or CISSP"`):
+                // all comma-separated skills before `, or` are parallel alternatives.
+                if !has_disjunct {
+                    let tail = sindex.slice(&scrubbed, chunk[chunk.len() - 1].end, sindex.char_len());
+                    let all_comma_gaps = chunk.windows(2).all(|pair| {
+                        let gap = sindex.slice(&scrubbed, pair[0].end, pair[1].start).trim();
+                        gap == ","
+                    });
+                    if all_comma_gaps && tail.trim_start().starts_with(',') {
+                        let after_comma = tail.trim_start()[1..].trim_start();
+                        if after_comma
+                            .as_bytes()
+                            .get(..2)
+                            .is_some_and(|b| b.eq_ignore_ascii_case(b"or"))
+                            && after_comma
+                                .as_bytes()
+                                .get(2)
+                                .is_some_and(u8::is_ascii_whitespace)
+                        {
+                            has_disjunct = true;
+                        }
                     }
                 }
             }
@@ -2019,11 +2056,40 @@ fn analyze_skill_inner(
     let req_needs_paid_or_work_tenure =
         PAID_OR_EMPLOYMENT_REQ_RE.is_match(requirement) || minimum_years(requirement).is_some();
 
-    let duration_split = split_or_duration_branches(requirement);
+    // Preserve top-level mandatory conjunct clauses BEFORE choosing any OR parsing strategy
+    // (duration OR, parenthesized OR, or plain OR), so a mandatory skill clause such as
+    // `"Python required, Rust or Go is required."` or `"Besides the mandatory 8 years of Python
+    // experience, CISSP or 5 years of Rust is required."` can never be merged into an optional
+    // alternative branch.
+    let peeled_req = peel_outer_parens(requirement);
+    let mandatory_clauses =
+        crate::guardrails::credential_guard::split_mandatory_clause_boundaries(peeled_req);
+    let mut mandatory_shared: Vec<Vec<VersionedSkillItem>> = Vec::new();
+    let mut or_clause_candidates: Vec<&str> = Vec::new();
+    if mandatory_clauses.len() >= 2 {
+        for clause in mandatory_clauses {
+            let clause_or = split_depth_zero_or(peel_outer_parens(clause));
+            if clause_or.len() >= 2 || split_top_level_parenthesized_or_branches(clause).is_some() {
+                or_clause_candidates.push(clause);
+            } else {
+                mandatory_shared.extend(required_skill_groups_versioned(clause));
+            }
+        }
+    } else {
+        or_clause_candidates.push(peeled_req);
+    }
+    let deduped_mandatory_shared = dedup_skill_groups(mandatory_shared);
+    let active_or_target = if or_clause_candidates.len() == 1 {
+        Some(or_clause_candidates[0])
+    } else {
+        None
+    };
+
+    let duration_split = active_or_target.and_then(split_or_duration_branches);
     let paren_or_split = if duration_split.is_some() {
         None
     } else {
-        split_top_level_parenthesized_or_branches(requirement)
+        active_or_target.and_then(split_top_level_parenthesized_or_branches)
     };
     let mut shared_groups: Vec<Vec<VersionedSkillItem>> = Vec::new();
     let mut branch_shared_sets: Vec<Vec<Vec<VersionedSkillItem>>> = Vec::new();
@@ -2032,7 +2098,7 @@ fn analyze_skill_inner(
             || PRODUCTION_REQUIREMENT_RE.is_match(dsplit.suffix);
         let outer_needs_paid = PAID_OR_EMPLOYMENT_REQ_RE.is_match(dsplit.prefix)
             || PAID_OR_EMPLOYMENT_REQ_RE.is_match(dsplit.suffix);
-        let mut combined_shared = Vec::new();
+        let mut combined_shared = deduped_mandatory_shared.clone();
         if !dsplit.prefix.is_empty() {
             combined_shared.extend(required_skill_groups_versioned(dsplit.prefix));
         }
@@ -2136,7 +2202,7 @@ fn analyze_skill_inner(
         }
     } else if let Some(split) = paren_or_split {
         // Store shared prefix and suffix groups ONCE in `shared_groups` (NEVER cloned per arm).
-        let mut combined_shared = Vec::new();
+        let mut combined_shared = deduped_mandatory_shared.clone();
         if !split.prefix.is_empty() {
             combined_shared.extend(required_skill_groups_versioned(split.prefix));
         }
@@ -2198,41 +2264,18 @@ fn analyze_skill_inner(
             }
         }
     } else {
-        // Preserve mandatory conjunct clauses (`"Besides the mandatory 8 years of Python
-        // experience, CISSP or CISM is required."`) as `shared_groups` before splitting any
-        // unparenthesized `or` clause into mixed recognized/unrecognized branches, so a
-        // credential/unrecognized OR alternative can never waive a mandatory skill denial.
-        let peeled_req = peel_outer_parens(requirement);
-        let mandatory_clauses =
-            crate::guardrails::credential_guard::split_mandatory_clauses(peeled_req);
-        let mut mandatory_shared: Vec<Vec<VersionedSkillItem>> = Vec::new();
-        let mut or_clause_candidates: Vec<&str> = Vec::new();
-        if mandatory_clauses.len() >= 2 {
-            for clause in mandatory_clauses {
-                let clause_or = split_depth_zero_or(peel_outer_parens(clause));
-                if clause_or.len() >= 2 {
-                    or_clause_candidates.push(clause);
-                } else {
-                    mandatory_shared.extend(required_skill_groups_versioned(clause));
-                }
-            }
-        } else {
-            or_clause_candidates.push(peeled_req);
-        }
-        let deduped_mandatory_shared = dedup_skill_groups(mandatory_shared);
-
         // Handle unparenthesized mixed recognized + unrecognized OR alternatives (e.g.,
         // `"Experience with Python or COBOL"`) consistently with parenthesized OR branches
         // while keeping pure recognized OR requirements (`"Python or Rust"`) on the single-branch path.
         let mut mixed_parsed: Vec<SkillBranch> = Vec::new();
         let mut saw_recognized = false;
         let mut saw_unrecognized = false;
-        if or_clause_candidates.len() == 1 && has_skill_alternative(or_clause_candidates[0]) {
-            let plain_or = split_depth_zero_or(peel_outer_parens(or_clause_candidates[0]));
-            if plain_or.len() >= 2 {
-                for raw_arm in plain_or {
-                    let arm_parts: Vec<&str> =
-                        if raw_arm.trim_end().ends_with(',') && !CONJUNCT_GAP_RE.is_match(raw_arm) {
+        if let Some(or_clause) = active_or_target {
+            if has_skill_alternative(or_clause) {
+                let plain_or = split_depth_zero_or(peel_outer_parens(or_clause));
+                if plain_or.len() >= 2 {
+                    for raw_arm in plain_or {
+                        let arm_parts: Vec<&str> = if raw_arm.trim_end().ends_with(',') {
                             raw_arm
                                 .split(',')
                                 .map(str::trim)
@@ -2241,35 +2284,37 @@ fn analyze_skill_inner(
                         } else {
                             vec![raw_arm]
                         };
-                    for b in arm_parts {
-                        let groups = required_skill_groups_versioned(b);
-                        let b_needs_prod = req_needs_prod || PRODUCTION_REQUIREMENT_RE.is_match(b);
-                        let b_needs_paid = req_needs_paid_or_work_tenure
-                            || PAID_OR_EMPLOYMENT_REQ_RE.is_match(b)
-                            || minimum_years(b).is_some();
-                        if groups.is_empty() {
-                            let (unrec, unrec_present) = unrecognized_branch_status(b);
-                            if unrec {
-                                saw_unrecognized = true;
+                        for b in arm_parts {
+                            let groups = required_skill_groups_versioned(b);
+                            let b_needs_prod =
+                                req_needs_prod || PRODUCTION_REQUIREMENT_RE.is_match(b);
+                            let b_needs_paid = req_needs_paid_or_work_tenure
+                                || PAID_OR_EMPLOYMENT_REQ_RE.is_match(b)
+                                || minimum_years(b).is_some();
+                            if groups.is_empty() {
+                                let (unrec, unrec_present) = unrecognized_branch_status(b);
+                                if unrec {
+                                    saw_unrecognized = true;
+                                    mixed_parsed.push(SkillBranch {
+                                        groups: Vec::new(),
+                                        shared_set_idx: None,
+                                        needs_prod: b_needs_prod,
+                                        needs_paid: b_needs_paid,
+                                        unrecognized_only: true,
+                                        unrecognized_present: unrec_present,
+                                    });
+                                }
+                            } else {
+                                saw_recognized = true;
                                 mixed_parsed.push(SkillBranch {
-                                    groups: Vec::new(),
+                                    groups,
                                     shared_set_idx: None,
                                     needs_prod: b_needs_prod,
                                     needs_paid: b_needs_paid,
-                                    unrecognized_only: true,
-                                    unrecognized_present: unrec_present,
+                                    unrecognized_only: false,
+                                    unrecognized_present: false,
                                 });
                             }
-                        } else {
-                            saw_recognized = true;
-                            mixed_parsed.push(SkillBranch {
-                                groups,
-                                shared_set_idx: None,
-                                needs_prod: b_needs_prod,
-                                needs_paid: b_needs_paid,
-                                unrecognized_only: false,
-                                unrecognized_present: false,
-                            });
                         }
                     }
                 }

@@ -169,6 +169,7 @@ class Torch1BBackend:
             return
         from .pack import (
             MAX_CONFIG_BYTES,
+            find_canonical_catalog_entry_for_weights,
             read_bounded_bytes,
             read_manifest,
             read_verified_bytes,
@@ -182,6 +183,7 @@ class Torch1BBackend:
             raise ValueError("Expected a LocalATS v1/v2 1B safetensors model manifest")
         from_disk = not isinstance(self.manifest_source, dict)
         catalog_match = verify_reserved_catalog_manifest(manifest, from_disk=from_disk)
+        weights_match = catalog_match or find_canonical_catalog_entry_for_weights(manifest["id"], manifest["sha256"])
         effective_tok_bytes = catalog_match.get("tokenizerBytes") if catalog_match else None
         self.manifest, self.tokenizer = read_pack(
             self.directory,
@@ -195,9 +197,9 @@ class Torch1BBackend:
 
         config_sha = self._config_sha256
         config_bytes = self._config_bytes
-        if config_sha is None and catalog_match is not None and catalog_match.get("configSha256"):
-            config_sha = catalog_match["configSha256"]
-            config_bytes = catalog_match.get("configBytes")
+        if config_sha is None and weights_match is not None and weights_match.get("configSha256"):
+            config_sha = weights_match["configSha256"]
+            config_bytes = weights_match.get("configBytes")
         config_path = self.directory / "config.json"
         if config_sha is not None and config_bytes is not None:
             raw_cfg = read_verified_bytes(config_path, {"bytes": config_bytes, "sha256": config_sha})

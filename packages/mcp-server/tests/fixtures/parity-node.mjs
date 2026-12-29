@@ -40,7 +40,15 @@ try {
       const inputIds = [tokenizer.clsId, ...jobIds, tokenizer.sepId, ...selected, tokenizer.sepId];
       const output = await backend.score({ inputIds, resumeStart: jobIds.length + 2,
         membership: [inputIds.map((_, index) => index === 1 ? 1 : 0)] });
-      probes.push(Object.fromEntries(Object.entries(output).map(([head, data]) => [head, encode(data)])));
+      const probe = {
+        bio: encode(output.bio),
+        support: encode(output.support),
+        evidence: encode(output.evidence),
+        ...(output.nullEvidenceProbability !== undefined
+          ? { nullEvidenceProb: encode(output.nullEvidenceProbability) }
+          : {}),
+      };
+      probes.push(probe);
     }
 
     const reports = [];

@@ -72,3 +72,34 @@ export function readerOnnx(logits: [number, number, number, number], bioContextT
     ...input.map((v) => bytes(11, v)), ...output.map((v) => bytes(12, v)));
   return together(number(1, 8), bytes(7, graph), bytes(8, number(2, 13)));
 }
+
+/** Synthetic LocalATS v2 ONNX graph with `N + 1` inline null-evidence slot and input-sensitive evidence logits. */
+export function readerOnnxV2(logits: [number, number, number, number], nullLogit = 0.25): Buffer {
+  const zero = intTensor("zero", 0);
+  const one = intTensor("one", 1);
+  const five = intTensor("five", 5);
+  const scores = floatTensor("scores", logits);
+  const nullBias = floatTensor("null_bias", [nullLogit]);
+  const nodes = [
+    node("Shape", ["input_ids"], "token_shape"),
+    node("Shape", ["req_membership"], "membership_shape"),
+    node("Gather", ["membership_shape", "zero"], "req_count"),
+    node("Concat", ["token_shape", "five"], "bio_shape", ["axis", 0]),
+    node("ConstantOfShape", ["bio_shape"], "req_bio_logits"),
+    node("Concat", ["req_count", "one"], "repeats", ["axis", 0]),
+    node("Tile", ["scores", "repeats"], "support_logits"),
+    // Combine req_membership [r, n] and resume_mask [1, n] so evidence depends on both inputs.
+    node("Add", ["req_membership", "resume_mask"], "token_evidence"),
+    node("ConstantOfShape", ["repeats"], "null_zeros"),
+    node("Add", ["null_zeros", "null_bias"], "null_col"),
+    node("Concat", ["token_evidence", "null_col"], "evidence_logits", ["axis", 1]),
+  ];
+  const input = [value("input_ids", 7, [1, "n"]), value("attention_mask", 7, [1, "n"]),
+    value("resume_mask", 1, [1, "n"]), value("req_membership", 1, ["r", "n"])];
+  const output = [value("req_bio_logits", 1, [1, "n", 5]), value("support_logits", 1, ["r", 4]),
+    value("evidence_logits", 1, ["r", "n_plus_1"])];
+  const graph = together(...nodes.map((n) => bytes(1, n)), bytes(2, "localats-v2-reader"),
+    ...[zero, one, five, scores, nullBias].map((init) => bytes(5, init)),
+    ...input.map((v) => bytes(11, v)), ...output.map((v) => bytes(12, v)));
+  return together(number(1, 8), bytes(7, graph), bytes(8, number(2, 13)));
+}

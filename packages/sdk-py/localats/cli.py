@@ -165,11 +165,15 @@ def _pack_directory(root, location, pack):
             if not isinstance(found_id, str):
                 raise ValueError("Invalid model manifest")
             if found_id != pack["id"]:
+                from .backends.pack import validate_manifest
+                from .router import canonical_pack_catalog
+
+                validated = validate_manifest(manifest_record)
                 is_known_available_other = any(
                     entry.get("status") == "available"
                     and entry.get("id") == found_id
-                    and manifest_record == entry.get("manifest")
-                    for entry in DEFAULT_PACK_CATALOG
+                    and validated == entry.get("manifest")
+                    for entry in canonical_pack_catalog()
                 )
                 if is_known_available_other:
                     return None
@@ -225,11 +229,15 @@ def _audit(args, root, location):
     try:
         directory = _pack_directory(root, location, pack)
         if directory is None:
-            action = (
-                f"Run: localats model install {pack['id']}"
-                if pack.get("downloadBaseUrl")
-                else "Pass --model-dir pointing to a verified LocalATS model pack directory."
-            )
+            if location == "custom":
+                action = (
+                    f"Place the verified {pack['id']} model pack in the configured --model-dir / "
+                    "LOCALATS_MODEL_DIR, or unset LOCALATS_MODEL_DIR to use the default cache."
+                )
+            elif pack.get("downloadBaseUrl"):
+                action = f"Run: localats model install {pack['id']}"
+            else:
+                action = f"Pass --model-dir pointing to a verified {pack['id']} model pack directory."
             raise _CliError(
                 "MODEL_NOT_INSTALLED", "A verified LocalATS model pack is required.",
                 action=action,

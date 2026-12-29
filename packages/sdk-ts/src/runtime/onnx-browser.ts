@@ -126,7 +126,12 @@ async function loadRuntimeBinary(options: BrowserOptions, signal?: AbortSignal) 
     }
     return verified;
   }
-  if (!address) return undefined;
+  if (!address) {
+    if (options.wasmSha256) {
+      throw integrityFailed("wasmSha256 requires wasmBinary, wasmGzipUrl, or wasmPaths");
+    }
+    return undefined;
+  }
   try {
     return checkWasm(await readCachedWasm(address, options.wasmSha256));
   } catch {

@@ -90,6 +90,44 @@ function queryControllingShellInfo(): Promise<{ shell: string; assets: string[] 
   });
 }
 
+async function readBoundedResponse(response: Response, maxBytes: number): Promise<ArrayBuffer | undefined> {
+  const declared = response.headers.get("Content-Length");
+  if (declared !== null) {
+    const parsed = Number(declared);
+    if (Number.isFinite(parsed) && parsed > maxBytes) return undefined;
+  }
+  if (!response.body) {
+    const raw = await response.arrayBuffer();
+    return raw.byteLength <= maxBytes ? raw : undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let completed = false;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) return undefined;
+      chunks.push(value);
+    }
+  } finally {
+    if (!completed) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
 async function coreWasmShellCached(): Promise<boolean> {
   if (!import.meta.env.PROD) return true;
   if (!navigator.serviceWorker?.controller || typeof caches === "undefined") return false;
@@ -97,13 +135,21 @@ async function coreWasmShellCached(): Promise<boolean> {
     const info = await queryControllingShellInfo();
     if (!info || !info.shell.startsWith("localats-shell-")) return false;
     const coreAsset = info.assets.find((asset) => /^\/assets\/core_bg-[\w-]+\.wasm$/.test(asset));
-    if (!coreAsset) return false;
+    const executableAssets = info.assets.filter((asset) =>
+      /\.(?:js|mjs|wasm|wasm\.gz)$/.test(asset),
+    );
+    if (!coreAsset || executableAssets.length === 0) return false;
     const cache = await caches.open(info.shell);
-    const response = await cache.match(coreAsset);
-    if (!response || !response.ok) return false;
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength !== CORE_WASM_BYTES) return false;
-    return await sha256Hex(bytes) === CORE_WASM_SHA256;
+    for (const asset of executableAssets) {
+      const response = await cache.match(asset);
+      if (!response || !response.ok) return false;
+      if (asset === coreAsset) {
+        const bytes = await readBoundedResponse(response, CORE_WASM_BYTES);
+        if (!bytes || bytes.byteLength !== CORE_WASM_BYTES) return false;
+        if (await sha256Hex(bytes) !== CORE_WASM_SHA256) return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }

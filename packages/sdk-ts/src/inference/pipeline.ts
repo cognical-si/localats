@@ -14,6 +14,7 @@ export interface ExtractJobRequirementsOptions {
 }
 
 const WASM_PREPARED_JOB = Symbol("localats.wasmPreparedJob");
+const PREPARED_JOB_SNAPSHOT = Symbol("localats.preparedJobSnapshot");
 
 const preparedJobRegistry = typeof FinalizationRegistry !== "undefined"
   ? new FinalizationRegistry<WasmPreparedJob>((handle) => {
@@ -76,39 +77,50 @@ function freezeRequirements(reqs: Requirement[]): Requirement[] {
 }
 
 class WasmPreparedJobHandle implements PreparedJob {
-  private inner: WasmPreparedJob | undefined;
-  readonly normalizedJdSha256: string;
-  readonly modelId: string;
-  readonly modelSha256: string;
-  readonly tokenizerSha256: string;
-  readonly extractionMaxTokens: number;
-  readonly requirements: Requirement[];
-  readonly diagnostics: JobExtractionDiagnostics;
+  #inner: WasmPreparedJob | undefined;
+  readonly #requirementsSnapshot: readonly Requirement[];
+  readonly normalizedJdSha256!: string;
+  readonly modelId!: string;
+  readonly modelSha256!: string;
+  readonly tokenizerSha256!: string;
+  readonly extractionMaxTokens!: number;
+  readonly requirements!: Requirement[];
+  readonly diagnostics!: JobExtractionDiagnostics;
 
   constructor(handle: WasmPreparedJob) {
-    this.inner = handle;
+    this.#inner = handle;
     preparedJobRegistry?.register(this, handle, this);
-    this.normalizedJdSha256 = handle.normalized_jd_sha256();
-    this.modelId = handle.model_id();
-    this.modelSha256 = handle.model_sha256();
-    this.tokenizerSha256 = handle.tokenizer_sha256();
-    this.extractionMaxTokens = handle.extraction_max_tokens();
-    this.requirements = freezeRequirements(JSON.parse(handle.requirements_json()) as Requirement[]);
+    const frozenReqs = freezeRequirements(JSON.parse(handle.requirements_json()) as Requirement[]);
+    this.#requirementsSnapshot = frozenReqs;
     const parsedDiag = JSON.parse(handle.diagnostics_json()) as JobExtractionDiagnostics;
     Object.freeze(parsedDiag.warnings);
-    this.diagnostics = Object.freeze(parsedDiag);
+    Object.freeze(parsedDiag);
+    Object.defineProperties(this, {
+      normalizedJdSha256: { value: handle.normalized_jd_sha256(), enumerable: true, writable: false, configurable: false },
+      modelId: { value: handle.model_id(), enumerable: true, writable: false, configurable: false },
+      modelSha256: { value: handle.model_sha256(), enumerable: true, writable: false, configurable: false },
+      tokenizerSha256: { value: handle.tokenizer_sha256(), enumerable: true, writable: false, configurable: false },
+      extractionMaxTokens: { value: handle.extraction_max_tokens(), enumerable: true, writable: false, configurable: false },
+      requirements: { value: frozenReqs, enumerable: true, writable: false, configurable: false },
+      diagnostics: { value: parsedDiag, enumerable: true, writable: false, configurable: false },
+    });
   }
 
   /** @internal */
   [WASM_PREPARED_JOB](): WasmPreparedJob {
-    if (!this.inner) throw new Error("PreparedJob has been disposed");
-    return this.inner;
+    if (!this.#inner) throw new Error("PreparedJob has been disposed");
+    return this.#inner;
+  }
+
+  /** @internal */
+  [PREPARED_JOB_SNAPSHOT](): readonly Requirement[] {
+    return this.#requirementsSnapshot;
   }
 
   dispose(): void {
-    const handle = this.inner;
+    const handle = this.#inner;
     if (!handle) return;
-    this.inner = undefined;
+    this.#inner = undefined;
     preparedJobRegistry?.unregister(this);
     handle.free();
   }
@@ -351,8 +363,11 @@ export async function audit(
   const embeddedCandidate = provided && "preparedJob" in provided
     ? (provided as ExtractedJobRequirements).preparedJob
     : undefined;
-  const embeddedPrepared = embeddedCandidate && provided &&
-      requirementsMatch(provided, embeddedCandidate.requirements)
+  const embeddedSnapshot = embeddedCandidate instanceof WasmPreparedJobHandle
+    ? embeddedCandidate[PREPARED_JOB_SNAPSHOT]()
+    : embeddedCandidate?.requirements;
+  const embeddedPrepared = embeddedCandidate && embeddedSnapshot && provided &&
+      requirementsMatch(provided, embeddedSnapshot)
     ? embeddedCandidate
     : undefined;
   const boundPrepared = input.preparedJob ?? embeddedPrepared;

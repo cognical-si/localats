@@ -30,19 +30,25 @@ async function digestBytes(bytes: ArrayBuffer | Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function inferenceFingerprint(manifest: ModelManifest, options: WorkerOptions): Promise<string> {
-  const effectiveJdOnly = options.jdOnlyBioPass ?? (manifest.jdOnlyBio === true || manifest.jdOnlyBioPass === true);
+async function runtimeBindingFingerprint(options: WorkerOptions): Promise<string> {
   const wasmBinarySha256 = options.wasmBinary ? await digestBytes(options.wasmBinary) : null;
+  return JSON.stringify({
+    runtime: options.runtime ?? "wasm",
+    wasmSha256: options.wasmSha256 ?? null,
+    wasmGzipUrl: options.wasmGzipUrl ?? null,
+    wasmPaths: options.wasmPaths ?? null,
+    wasmBinarySha256,
+  });
+}
+
+async function inferenceFingerprint(manifest: ModelManifest, options: WorkerOptions, runtimeBinding: string): Promise<string> {
+  const effectiveJdOnly = options.jdOnlyBioPass ?? (manifest.jdOnlyBio === true || manifest.jdOnlyBioPass === true);
   return JSON.stringify({
     jdOnlyBio: effectiveJdOnly,
     includeNullSlot: manifest.includeNullSlot === true,
     supportHeadType: manifest.supportHeadType ?? "flat",
     calibration: manifest.calibration,
-    cacheOnly: options.cacheOnly === true,
-    wasmSha256: options.wasmSha256 ?? null,
-    wasmGzipUrl: options.wasmGzipUrl ?? null,
-    wasmPaths: options.wasmPaths ?? null,
-    wasmBinarySha256,
+    runtimeBinding,
   });
 }
 
@@ -69,6 +75,7 @@ type CreateBackend = (...parameters: Parameters<typeof createBrowserBackend>) =>
 export class WorkerSession {
   private queue = Promise.resolve();
   private resident?: Resident;
+  private initializedRuntimeBinding?: string;
   private releaseFailed = false;
 
   constructor(private readonly prepare = prepareBrowserPack, private readonly create: CreateBackend = createBrowserBackend) {}
@@ -90,8 +97,13 @@ export class WorkerSession {
       if (options.cacheOnly && requestedRuntime !== "wasm") throw new Error("cacheOnly requires the WASM runtime");
       const { pack, wasm } = await this.prepare(options.model, options, progress, signal);
       signal.throwIfAborted();
+      const nextRuntimeBinding = await runtimeBindingFingerprint(options);
+      signal.throwIfAborted();
+      if (this.initializedRuntimeBinding !== undefined && this.initializedRuntimeBinding !== nextRuntimeBinding) {
+        throw new Error("Cannot change WASM runtime configuration in an initialized worker; dispose and create a new worker");
+      }
       const previous = this.resident;
-      const nextInferenceConfig = await inferenceFingerprint(pack.manifest, options);
+      const nextInferenceConfig = await inferenceFingerprint(pack.manifest, options, nextRuntimeBinding);
       signal.throwIfAborted();
       if (previous?.requestedRuntime === requestedRuntime && previous.pdfWorkerUrl === options.pdfWorkerUrl
         && previous.jdOnlyBioPass === options.jdOnlyBioPass
@@ -120,6 +132,7 @@ export class WorkerSession {
         const identity = backend.getSessionIdentity(actualProfileId);
         if (!sameSessionIdentity(expected, identity)) throw new Error("Browser model session identity mismatch");
         const effectiveJdOnlyBio = options.jdOnlyBioPass ?? (pack.manifest.jdOnlyBio === true || pack.manifest.jdOnlyBioPass === true);
+        this.initializedRuntimeBinding = nextRuntimeBinding;
         this.resident = {
           sdk, backend, identity, loadId, requestedRuntime, pdfWorkerUrl: options.pdfWorkerUrl,
           jdOnlyBioPass: options.jdOnlyBioPass, inferenceConfig: nextInferenceConfig, effectiveJdOnlyBio,

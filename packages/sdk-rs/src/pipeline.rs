@@ -2008,19 +2008,44 @@ fn preview_duration_scope_terms(quote: &str) -> Vec<String> {
     terms
 }
 
+fn preview_non_skill_scope_terms(quote: &str) -> Vec<String> {
+    let stripped_cred = crate::guardrails::credential_guard::strip_credential_obligations(quote);
+    let hits = match_tech_skills(&stripped_cred);
+    let tindex = TextIndex::new(&stripped_cred);
+    let mut cleaned = String::with_capacity(stripped_cred.len());
+    let mut cursor = 0usize;
+    let mut sorted: Vec<(usize, usize)> = hits
+        .into_iter()
+        .map(|h| (tindex.char_to_byte(h.start), tindex.char_to_byte(h.end)))
+        .collect();
+    sorted.sort_unstable();
+    for (s, e) in sorted {
+        if s > cursor {
+            cleaned.push_str(&stripped_cred[cursor..s]);
+        }
+        cleaned.push(' ');
+        cursor = cursor.max(e);
+    }
+    if cursor < stripped_cred.len() {
+        cleaned.push_str(&stripped_cred[cursor..]);
+    }
+    preview_duration_scope_terms(&cleaned)
+}
+
 fn preview_scoped_work_match(
     resume: &str,
     timeline: &Timeline,
     scope_terms: &[String],
-) -> (f64, bool) {
+) -> (f64, bool, Vec<usize>) {
     static WORD_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-z0-9]+(?:-[a-z0-9]+)*").unwrap());
     static SECTION_STOP_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?im)^(?:education|academic|skills|technical\s+skills|projects|certifications|awards|publications)\s*:?\s*$",
+            r"(?im)^(?:education|academic|skills|technical\s+skills|core\s+skills|projects|certifications|awards|publications)\s*(?::|$)",
         )
         .unwrap()
     });
+    let tindex = TextIndex::new(resume);
     let resume_low = resume.to_ascii_lowercase();
     let resume_stems: HashSet<&str> = WORD_RE
         .find_iter(&resume_low)
@@ -2030,41 +2055,49 @@ fn preview_scoped_work_match(
         .iter()
         .any(|t| resume_stems.contains(t.as_str()));
 
-    let mut all_starts: Vec<usize> = timeline
+    let mut all_starts_bytes: Vec<usize> = timeline
         .intervals
         .iter()
-        .map(|iv| iv.char_start)
-        .chain(timeline.excluded_intervals.iter().map(|ev| ev.char_start))
+        .map(|iv| tindex.char_to_byte(iv.char_start))
+        .chain(
+            timeline
+                .excluded_intervals
+                .iter()
+                .map(|ev| tindex.char_to_byte(ev.char_start)),
+        )
         .collect();
-    all_starts.sort_unstable();
-    all_starts.dedup();
+    all_starts_bytes.sort_unstable();
+    all_starts_bytes.dedup();
 
     let mut matched_ranges: Vec<(i32, i32)> = Vec::new();
+    let mut matched_char_starts: Vec<usize> = Vec::new();
     for iv in timeline
         .intervals
         .iter()
         .filter(|iv| iv.kind == IntervalKind::Work)
     {
+        let iv_start_byte = tindex.char_to_byte(iv.char_start);
+        let iv_end_byte = tindex.char_to_byte(iv.char_end);
         let start_byte = resume
-            .get(..iv.char_start.min(resume.len()))
+            .get(..iv_start_byte)
             .and_then(|prefix| prefix.rfind('\n'))
             .map_or(0, |nl| nl + 1);
-        let next_interval_start = all_starts
+        let next_interval_start = all_starts_bytes
             .iter()
             .copied()
-            .find(|&pos| pos > iv.char_start)
+            .find(|&pos| pos > iv_start_byte)
             .and_then(|pos| {
                 resume
-                    .get(..pos.min(resume.len()))
+                    .get(..pos)
                     .and_then(|prefix| prefix.rfind('\n'))
                     .map(|nl| nl + 1)
             })
             .unwrap_or(resume.len());
-        let search_end = next_interval_start.max(iv.char_end.min(resume.len()));
+        let search_end = next_interval_start.max(iv_end_byte);
         let mut block_end = search_end.min(resume.len());
-        if let Some(after_line) = resume.get(iv.char_end.min(block_end)..block_end) {
+        if let Some(after_line) = resume.get(iv_end_byte.min(block_end)..block_end) {
             if let Some(stop_m) = SECTION_STOP_RE.find(after_line) {
-                block_end = iv.char_end.min(block_end) + stop_m.start();
+                block_end = iv_end_byte.min(block_end) + stop_m.start();
             }
         }
         let block_raw = resume.get(start_byte..block_end).unwrap_or("");
@@ -2079,11 +2112,12 @@ fn preview_scoped_work_match(
             block_stems.contains(t.as_str()) || (t == "softwar" && block_has_tech_skill)
         }) {
             matched_ranges.push((iv.start_month, iv.end_month));
+            matched_char_starts.push(iv.char_start);
         }
     }
 
     if matched_ranges.is_empty() {
-        return (0.0, any_scope_hit);
+        return (0.0, any_scope_hit, matched_char_starts);
     }
     matched_ranges.sort_unstable();
     let mut merged: Vec<(i32, i32)> = Vec::with_capacity(matched_ranges.len());
@@ -2097,7 +2131,11 @@ fn preview_scoped_work_match(
         merged.push((s, e));
     }
     let total_months: i32 = merged.into_iter().map(|(s, e)| (e - s).max(0)).sum();
-    (f64::from(total_months) / 12.0, any_scope_hit)
+    (
+        f64::from(total_months) / 12.0,
+        any_scope_hit,
+        matched_char_starts,
+    )
 }
 
 /// Run the deterministic, model-free preview audit (UTF-16 wire offsets) used by browser UI preview.
@@ -2204,13 +2242,38 @@ pub fn audit_preview(
         } else {
             Vec::new()
         };
+        let mut scoped_years_override: Option<f64> = None;
+        let mut scoped_work_lines: Option<Vec<&LineMeta<'_>>> = None;
         let mut label = if !req.sub_skills.is_empty() {
             let cap = skills.rules.iter().any(|r| {
                 r == "non_production_scope_cap" || r.starts_with("major_version_mismatch:")
             });
             let all_work = skills.sub_skills.iter().all(|s| s.present_in_work);
+            let mut scope_ok = true;
+            if let Some(required_years) = min_yrs {
+                let extra_scope = preview_non_skill_scope_terms(&req.quote);
+                if !extra_scope.is_empty() {
+                    let (matched_years, _, matched_starts) =
+                        preview_scoped_work_match(&text, &timeline, &extra_scope);
+                    if matched_years + 1e-9 < required_years {
+                        scope_ok = false;
+                        scoped_years_override = Some((matched_years * 10.0).round() / 10.0);
+                    }
+                    scoped_work_lines = Some(
+                        lines
+                            .iter()
+                            .filter(|l| {
+                                matched_starts
+                                    .iter()
+                                    .any(|&cs| cs >= l.char_start && cs < l.char_end)
+                            })
+                            .collect(),
+                    );
+                }
+            }
             if all_work
                 && !cap
+                && scope_ok
                 && !direct.is_empty()
                 && (min_yrs.is_none() || timeline.confidence == TimelineConfidence::Complete)
             {
@@ -2243,8 +2306,19 @@ pub fn audit_preview(
                     Label::NotEvidenced
                 }
             } else {
-                let (matched_years, any_scope_hit) =
+                let (matched_years, any_scope_hit, matched_starts) =
                     preview_scoped_work_match(&text, &timeline, &scope_terms);
+                scoped_years_override = Some((matched_years * 10.0).round() / 10.0);
+                scoped_work_lines = Some(
+                    lines
+                        .iter()
+                        .filter(|l| {
+                            matched_starts
+                                .iter()
+                                .any(|&cs| cs >= l.char_start && cs < l.char_end)
+                        })
+                        .collect(),
+                );
                 let prod_lines_ok = !req_practice
                     || lines.iter().any(|l| {
                         !WEAK_RE.is_match(l.quote)
@@ -2278,34 +2352,51 @@ pub fn audit_preview(
             },
         );
         label = tenure.label;
-        let duration = tenure.duration;
-        if !skills.denials.is_empty() {
+        let mut duration = tenure.duration;
+        if let (Some(scoped_yrs), Some(ref mut d)) = (scoped_years_override, &mut duration) {
+            d.years = scoped_yrs;
+        }
+        let pure_cred =
+            crate::guardrails::credential_guard::is_pure_credential_requirement(&req.quote);
+        let satisfied_by_cred_alt = !pure_cred
+            && crate::guardrails::credential_guard::satisfied_by_credential_alternative(
+                &req.quote, &text,
+            );
+        if satisfied_by_cred_alt {
+            label = Label::Supported;
+        } else {
+            let cred = credential_guard(label, &req.quote, &text);
+            label = cred.label;
+        }
+        if !skills.denials.is_empty() && !pure_cred && !satisfied_by_cred_alt {
             label = Label::Contradicted;
         }
-        let evidence_spans: Vec<PreviewEvidenceSpan> = if !skills.denials.is_empty() {
-            skills
-                .denials
-                .into_iter()
-                .map(|d| PreviewEvidenceSpan {
-                    quote: d.quote,
-                    char_start: d.char_start,
-                    char_end: d.char_end,
-                    line_number: d.line_number,
-                    attention_mass: Some(d.attention_mass),
-                    source: match d.source {
-                        EvidenceSource::Neural => "neural".to_string(),
-                        EvidenceSource::ExplicitDenial => "explicit_denial".to_string(),
-                    },
-                })
-                .collect()
-        } else {
-            let mut seen_lines = HashSet::new();
-            let mut spans = Vec::new();
-            for l in direct
-                .into_iter()
-                .chain(relevant)
-                .chain(work_timeline_lines)
-            {
+        let effective_timeline_lines = scoped_work_lines.unwrap_or(work_timeline_lines);
+        let evidence_spans: Vec<PreviewEvidenceSpan> =
+            if !skills.denials.is_empty() && !pure_cred && !satisfied_by_cred_alt {
+                skills
+                    .denials
+                    .into_iter()
+                    .map(|d| PreviewEvidenceSpan {
+                        quote: d.quote,
+                        char_start: d.char_start,
+                        char_end: d.char_end,
+                        line_number: d.line_number,
+                        attention_mass: Some(d.attention_mass),
+                        source: match d.source {
+                            EvidenceSource::Neural => "neural".to_string(),
+                            EvidenceSource::ExplicitDenial => "explicit_denial".to_string(),
+                        },
+                    })
+                    .collect()
+            } else {
+                let mut seen_lines = HashSet::new();
+                let mut spans = Vec::new();
+                for l in direct
+                    .into_iter()
+                    .chain(relevant)
+                    .chain(effective_timeline_lines)
+                {
                 if spans.len() >= 3 {
                     break;
                 }

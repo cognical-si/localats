@@ -362,15 +362,17 @@ fn pack_directory(
                 return Err("Invalid model manifest".into());
             };
             if found_id != pack.id {
-                let found_version = rec.get("version").and_then(Value::as_str);
-                let is_known_available_other = default_pack_catalog().iter().any(|entry| {
-                    matches!(
-                        entry,
-                        PackDescriptor::Available(avail)
-                            if avail.id == found_id
-                                && found_version == Some(avail.version.as_str())
-                                && serde_json::to_value(&avail.manifest).ok().as_ref() == Some(&rec)
-                    )
+                let parsed_other = serde_json::from_value::<localats::pack::ModelManifest>(rec)
+                    .ok()
+                    .filter(|m| localats::pack::validate_manifest(m).is_ok());
+                let is_known_available_other = parsed_other.as_ref().is_some_and(|parsed| {
+                    default_pack_catalog().iter().any(|entry| {
+                        matches!(
+                            entry,
+                            PackDescriptor::Available(avail)
+                                if avail.id == parsed.id && parsed.matches_pinned(&avail.manifest)
+                        )
+                    })
                 });
                 if is_known_available_other {
                     return Ok(None);

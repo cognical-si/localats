@@ -112,6 +112,10 @@ static MANDATORY_SEP_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static CLAUSE_MANDATORY_SEP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i);+|(?:,\s*|\s+)(?:plus|along\s+with|as\s+well\s+as|in\s+addition\s+to)\b")
+        .unwrap()
+});
 static COMMA_EITHER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i),\s*\beither\b").unwrap());
 static ENDS_WITH_OBLIGATION_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -801,6 +805,7 @@ struct ResumeCredentials {
     active_giac: HashSet<String>,
     prog_giac: HashSet<String>,
     exp_giac: HashSet<String>,
+    named_cert_cache: std::cell::RefCell<std::collections::HashMap<usize, u8>>,
 }
 
 /// Extract clearances and named certifications in ONE unified ordered pass per predicate so
@@ -1210,6 +1215,7 @@ fn extract_resume_credentials(resume: &str) -> ResumeCredentials {
         active_giac,
         prog_giac,
         exp_giac,
+        named_cert_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
     }
 }
 
@@ -1357,32 +1363,39 @@ fn compute_paren_depths(text: &str) -> Vec<i32> {
     depths
 }
 
-static BENIGN_AUDIENCE_PREAMBLE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:for|as\s+an?|within)\b").unwrap());
+static BENIGN_AUDIENCE_PREAMBLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:for|as\s+an?|within)\s+(?:the\s+|our\s+|this\s+|all\s+)?",
+        r"(?:(?:senior|junior|staff|principal|lead|mid-level|entry-level|associate|cloud|platform|",
+        r"backend|frontend|full-stack|devops|security|systems|software|data|ml|ai|",
+        r"site\s+reliability|network|infrastructure|enterprise|federal|government|defense|dod|",
+        r"public\s+sector|commercial|internal|external)\s+)*",
+        r"(?:software|systems|security|platform|cloud|backend|frontend|devops|data|network|",
+        r"site\s+reliability|application|infrastructure|product|qa|test)?\s*",
+        r"(?:engineers?|developers?|architects?|analysts?|administrators?|specialists?|",
+        r"consultants?|managers?|leads?|directors?|scientists?|practitioners?|professionals?|",
+        r"candidates?|applicants?|roles?|positions?|teams?|tracks?|organizations?|departments?|",
+        r"environments?)$"
+    ))
+    .unwrap()
+});
 static ADDITIVE_MANDATORY_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:besides|in\s+addition\s+to|on\s+top\s+of|apart\s+from|along\s+with|as\s+well\s+as)\b")
         .unwrap()
 });
-static OBLIGATION_OR_ELIGIBILITY_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(?:besides|in\s+addition(?:\s+to)?|on\s+top\s+of|apart\s+from|along\s+with|",
-        r"as\s+well\s+as|plus|mandatory|required|require[ds]?|must|shall|experience|exp\.?|",
-        r"degree|bachelor'?s?|master'?s?|phd|doctorate|citizen(?:ship)?|passport|visa|",
-        r"work\s+authorization|licen[cs]e|clearance|polygraph|certif\w*|years?|yrs?|months?)\b"
-    ))
-    .unwrap()
-});
+static STARTS_WITH_OR_WORD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^or\b").unwrap());
 
-/// Strict allowlist for benign non-obligation audience/context preambles before a credential
-/// alternation (`"For software engineers, CISSP or CISM"`). Any clause that fails this check is
-/// treated as a mandatory obligation rather than dropped.
+/// Strict complete-expression allowlist for benign non-obligation audience/context preambles
+/// before a credential alternation (`"For software engineers, CISSP or CISM"`). Any clause that
+/// fails this check (including eligibility phrases such as `"For US citizens only"`) is preserved
+/// as a mandatory obligation rather than dropped.
 fn is_benign_audience_preamble(piece: &str) -> bool {
     let trimmed = piece.trim();
     !trimmed.is_empty()
         && BENIGN_AUDIENCE_PREAMBLE_RE.is_match(trimmed)
         && !has_any_named_cert(trimmed)
         && !has_any_named_clearance_req(trimmed)
-        && !OBLIGATION_OR_ELIGIBILITY_PREFIX_RE.is_match(trimmed)
         && crate::structure::tech_skills::match_tech_skills(trimmed).is_empty()
         && crate::guardrails::tenure_guard::minimum_years(trimmed).is_none()
 }
@@ -1392,9 +1405,21 @@ fn is_benign_audience_preamble(piece: &str) -> bool {
 /// `"PMP required, either CISSP or CISM required"` and `"Either CISSP or CISM, PMP also required"`
 /// split into two mandatory clauses, H-R11-14, H-R12-18, H-R13-14, M-R12-12, M-R13-10).
 pub(crate) fn split_mandatory_clauses(text: &str) -> Vec<&str> {
+    split_mandatory_clauses_with_sep(text, &MANDATORY_SEP_RE)
+}
+
+/// Clause-level mandatory splitter for `skill_guard`: preserves higher-precedence inline `and`
+/// inside duration OR branches (`"3 years of Python and Java or 5 years of Rust"`) while still
+/// splitting semicolons, additive phrases, and mandatory comma-separated clauses (`"Python
+/// required, Rust or Go is required."`, `"Besides mandatory Python, CISSP or 5 years of Rust"`).
+pub(crate) fn split_mandatory_clause_boundaries(text: &str) -> Vec<&str> {
+    split_mandatory_clauses_with_sep(text, &CLAUSE_MANDATORY_SEP_RE)
+}
+
+fn split_mandatory_clauses_with_sep<'a>(text: &'a str, sep_re: &Regex) -> Vec<&'a str> {
     let depths = compute_paren_depths(text);
     let mut cuts: Vec<(usize, usize)> = Vec::new();
-    for m in MANDATORY_SEP_RE.find_iter(text) {
+    for m in sep_re.find_iter(text) {
         if depths.get(m.start()).copied().unwrap_or(0) == 0 {
             cuts.push((m.start(), m.end()));
         }
@@ -1443,21 +1468,48 @@ pub(crate) fn split_mandatory_clauses(text: &str) -> Vec<&str> {
             seen_cred |= seg_has_cred[k];
         }
 
+        // Identify Oxford-comma serial disjunctions (`"A, B, or CISSP"`) in one O(K) reverse pass
+        // so serial alternatives are NOT shattered into mandatory AND clauses, while explicit
+        // mandatory/additive lead-ins before the list (`"Besides Python, CISSP, CISM, or CISA"`)
+        // still split cleanly.
+        let mut comma_in_oxford_or = vec![false; top_commas.len()];
+        let mut in_oxford = false;
+        for k in (0..top_commas.len()).rev() {
+            if STARTS_WITH_OR_WORD_RE.is_match(segments[k + 1]) {
+                in_oxford = true;
+            }
+            let seg_is_explicit_boundary = ENDS_WITH_OBLIGATION_RE.is_match(segments[k])
+                || ADDITIVE_MANDATORY_PREFIX_RE.is_match(segments[k]);
+            if seg_is_explicit_boundary {
+                comma_in_oxford_or[k] = false;
+                in_oxford = false;
+            } else {
+                comma_in_oxford_or[k] = in_oxford;
+            }
+        }
+
         for (k, &idx) in top_commas.iter().enumerate() {
             let seg_left = segments[k];
             let right_seg = segments[k + 1];
             let left_obligation = ENDS_WITH_OBLIGATION_RE.is_match(seg_left);
             let is_last_comma = k + 1 == top_commas.len();
             // Additive mandatory lead-ins (`"Besides the mandatory 8 years of Python experience
-            // under TS/SCI clearance, CISSP or CISM is required."`) ALWAYS open a mandatory clause,
-            // even when the lead-in itself carries a named clearance or certification.
+            // under TS/SCI clearance, CISSP or CISM is required."`) ALWAYS open a mandatory clause.
             let left_additive_prefix =
                 ADDITIVE_MANDATORY_PREFIX_RE.is_match(seg_left) && !right_seg.is_empty();
-            // Any non-credential prefix that is NOT a strictly benign audience preamble (`"For
-            // software engineers"`) before a credential alternative is preserved as a mandatory
-            // obligation (`"US citizenship, CISSP or Python"`, `"Valid passport, CISSP or Python"`).
-            let left_mandatory_prefix =
-                !seg_has_cred[k] && !is_benign_audience_preamble(seg_left) && suffix_has_cred[k];
+            // Outside an Oxford-comma serial disjunction (`A, B, or C`), preserve BOTH:
+            // (a) non-credential prefixes that are not benign audience preambles (`"For US
+            //     citizens only, CISSP or Python"`, `"US citizenship, CISSP or Python"`), AND
+            // (b) credential-bearing prefixes that ALSO carry non-credential obligations or
+            //     independent obligation modals (`"Mandatory 8 years of Python experience under
+            //     TS/SCI clearance, CISSP or CISM is required."`).
+            let left_mandatory_prefix = !comma_in_oxford_or[k]
+                && suffix_has_cred[k]
+                && ((!seg_has_cred[k] && !is_benign_audience_preamble(seg_left))
+                    || (seg_has_cred[k]
+                        && (!is_pure_credential_branch(seg_left)
+                            || (CONTAINS_OBLIGATION_MODAL_RE.is_match(seg_left)
+                                && CONTAINS_OBLIGATION_MODAL_RE.is_match(right_seg)))));
             let right_trailing_mandatory = is_last_comma
                 && first_top_or.is_some_and(|p| p < idx)
                 && last_top_or.is_none_or(|p| p < idx)
@@ -1534,26 +1586,32 @@ fn split_top_level_or_branches(clause: &str) -> Vec<(&str, bool)> {
     if or_cuts.is_empty() {
         return Vec::new();
     }
-    // Collect `(slice, directly_introduced_by_or)` segments.
-    let mut raw_or_segs: Vec<(&str, bool)> = Vec::new();
+    // Collect `(slice, directly_introduced_by_or, had_oxford_comma)` segments.
+    let mut raw_or_segs: Vec<(&str, bool, bool)> = Vec::new();
     let mut start = 0usize;
     for (idx, &(s, e)) in or_cuts.iter().enumerate() {
-        let seg = clause[start..s].trim().trim_end_matches(',').trim();
+        let raw_before = clause[start..s].trim();
+        let had_oxford_comma = raw_before.ends_with(',');
+        let seg = raw_before.trim_end_matches(',').trim();
         if !seg.is_empty() {
-            raw_or_segs.push((seg, idx > 0));
+            raw_or_segs.push((seg, idx > 0, had_oxford_comma));
         }
         start = e;
     }
     let tail = clause[start..].trim();
     if !tail.is_empty() {
-        raw_or_segs.push((tail, true));
+        raw_or_segs.push((tail, true, false));
     }
 
     let mut out: Vec<(&str, bool)> = Vec::new();
-    for (seg_idx, (seg, after_or)) in raw_or_segs.into_iter().enumerate() {
-        // Expand Oxford-list commas in segments BEFORE the final `or` ONLY when leading pieces
-        // carry credentials (`"CISSP, CISM, or CISA"`); drop non-credential leading preambles
-        // (`"For software engineers, CISSP or CISM"`, M-R13-3).
+    for (seg_idx, (seg, after_or, had_oxford_comma)) in raw_or_segs.into_iter().enumerate() {
+        // Expand comma-separated list items in the segment BEFORE the first `or`:
+        // - For explicit Oxford-comma serial disjunctions (`"Bachelor's degree, 5 years of
+        //   experience, or CISSP"`), emit all non-preamble serial items as parallel OR branches.
+        // - Without an Oxford comma, expand ONLY pure credential items after benign audience
+        //   preambles (`"For software engineers, CISSP or CISM"`, `"CISSP, CISM or CISA"`),
+        //   never splitting mixed mandatory prefixes like `"Mandatory 8 years of Python under
+        //   TS/SCI clearance, CISSP"`.
         if seg_idx == 0 {
             let seg_depths = compute_paren_depths(seg);
             let mut comma_cuts = Vec::new();
@@ -1576,26 +1634,33 @@ fn split_top_level_or_branches(clause: &str) -> Vec<(&str, bool)> {
                 if !last_piece.is_empty() {
                     pieces.push(last_piece);
                 }
-                // Drop ONLY strictly benign audience/context preambles (`"For software engineers"`)
-                // before the first credential item; never discard any non-allowlisted obligation.
-                let first_cred_idx = pieces
-                    .iter()
-                    .position(|p| has_any_named_cert(p) || has_any_named_clearance_req(p));
-                let all_prefix_benign = first_cred_idx.is_some_and(|fidx| {
-                    pieces[..fidx]
+                if had_oxford_comma {
+                    let start_idx = pieces
                         .iter()
-                        .all(|p| is_benign_audience_preamble(p))
-                });
-                if let Some(fidx) = first_cred_idx {
-                    if all_prefix_benign {
-                        for piece in &pieces[fidx..] {
-                            out.push((piece, false));
+                        .position(|p| !is_benign_audience_preamble(p))
+                        .unwrap_or(0);
+                    for piece in &pieces[start_idx..] {
+                        out.push((piece, false));
+                    }
+                } else {
+                    let first_cred_idx = pieces
+                        .iter()
+                        .position(|p| has_any_named_cert(p) || has_any_named_clearance_req(p));
+                    let can_expand = first_cred_idx.is_some_and(|fidx| {
+                        pieces[..fidx].iter().all(|p| is_benign_audience_preamble(p))
+                            && pieces[fidx..].iter().all(|p| is_pure_credential_branch(p))
+                    });
+                    if let Some(fidx) = first_cred_idx {
+                        if can_expand {
+                            for piece in &pieces[fidx..] {
+                                out.push((piece, false));
+                            }
+                        } else {
+                            out.push((seg, false));
                         }
                     } else {
                         out.push((seg, false));
                     }
-                } else {
-                    out.push((seg, false));
                 }
                 continue;
             }
@@ -1713,17 +1778,28 @@ fn eval_cert_atom(clause: &str, res: &ResumeCredentials) -> Option<CredOutcome> 
         }
     }
     for cid_idx in b_named {
-        let rx = &NAMED_CERTS[cid_idx].1;
-        if rx.is_match(&res.active_text) {
-            outcomes.push(CredOutcome::Ok);
-        } else if rx.is_match(&res.prog_text) {
-            outcomes.push(CredOutcome::Partial(
+        let status = {
+            let mut cache = res.named_cert_cache.borrow_mut();
+            *cache.entry(cid_idx).or_insert_with(|| {
+                let rx = &NAMED_CERTS[cid_idx].1;
+                if rx.is_match(&res.active_text) {
+                    3
+                } else if rx.is_match(&res.prog_text) {
+                    2
+                } else if rx.is_match(&res.exp_text) {
+                    1
+                } else {
+                    0
+                }
+            })
+        };
+        match status {
+            3 => outcomes.push(CredOutcome::Ok),
+            2 => outcomes.push(CredOutcome::Partial(
                 "certification_lower_tier_or_in_progress",
-            ));
-        } else if rx.is_match(&res.exp_text) {
-            outcomes.push(CredOutcome::Contradicted("certification_expired"));
-        } else {
-            outcomes.push(CredOutcome::NotEvidenced("certification_absent"));
+            )),
+            1 => outcomes.push(CredOutcome::Contradicted("certification_expired")),
+            _ => outcomes.push(CredOutcome::NotEvidenced("certification_absent")),
         }
     }
     for code in b_giac {

@@ -233,14 +233,27 @@ Your résumé is nobody's business but yours.
 
 ## Work on LocalATS
 
+Prerequisites: Rust stable toolchain (`rustup target add wasm32-unknown-unknown` and `cargo install --locked wasm-bindgen-cli --version 0.2.100`), Node.js 22.13+, and Python 3.10+ (with `maturin` in a virtual environment for the native Python extension).
+
 ```sh
 git clone https://github.com/cognical-si/localats.git
 cd localats
+
+# 1. Test the canonical Rust core
+cargo test -p localats --all-features
+
+# 2. Build the deterministic WASM core, JS/TS packages, MCP server, and browser app
 npm ci
+npm run build:wasm -w @cognical/localats
 npm run build
 npm run check
 npm test
-PYTHONPATH=packages/sdk-py python3 -m unittest discover -s packages/sdk-py/conformance_tests
+
+# 3. Build and test the native Python SDK (PyO3 abi3 extension)
+python3 -m venv .venv
+.venv/bin/pip install 'maturin>=1.9,<2'
+VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --manifest-path packages/sdk-py/Cargo.toml --release
+.venv/bin/python -m unittest discover -s packages/sdk-py/conformance_tests
 ```
 
 To run the browser app at `http://localhost:4322/`:
@@ -251,11 +264,13 @@ npm run dev:browser
 
 | Folder | What's inside |
 |---|---|
-| [`apps/browser`](apps/browser) | The app at app.localats.com |
-| [`packages/sdk-ts`](packages/sdk-ts) | TypeScript SDK |
-| [`packages/sdk-py`](packages/sdk-py) | Python SDK and `localats-py` |
-| [`packages/mcp-server`](packages/mcp-server) | MCP server and the `localats` command |
-| [`packages/spec`](packages/spec) | Shared schemas and test fixtures |
+| [`packages/sdk-rs`](packages/sdk-rs) | Canonical Rust deterministic core (`localats` crate) and native CLI |
+| [`packages/sdk-wasm`](packages/sdk-wasm) | WebAssembly bindings compiled from `sdk-rs` for JS/TS and browser |
+| [`packages/sdk-ts`](packages/sdk-ts) | TypeScript SDK (`@cognical/localats`) |
+| [`packages/sdk-py`](packages/sdk-py) | Python SDK (`localats` PyO3 extension) and `localats-py` CLI |
+| [`packages/mcp-server`](packages/mcp-server) | MCP server (`@cognical/localats-mcp`) and the `localats` CLI |
+| [`apps/browser`](apps/browser) | The offline web app at app.localats.com |
+| [`packages/spec`](packages/spec) | Shared schemas and golden conformance fixtures |
 | [`skills/localats`](skills/localats) | Agent skill |
 
 Found a bug or have an idea? [Open an issue](https://github.com/cognical-si/localats/issues). Please leave real résumés out of it.

@@ -20,7 +20,8 @@
     "localats": "./dist/localats-cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node --input-type=module -e \"import {chmodSync} from 'node:fs'; for (const file of ['server-cli.js', 'localats-cli.js']) chmodSync('dist/' + file, 0o755)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node --input-type=module -e \"import {chmodSync} from 'node:fs'; for (const file of ['server-cli.js', 'localats-cli.js']) chmodSync('dist/' + file, 0o755)\"",
+    "prepack": "npm run build",
     "test": "vitest run"
   },
   "dependencies": {

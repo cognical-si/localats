@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { packFixture, tempDirectory, writeFlatPack } from "./helpers.js";
-import { readerOnnx } from "./fixtures/reader-onnx.js";
+import { readerOnnx, readerOnnxV2 } from "./fixtures/reader-onnx.js";
 
 const run = promisify(execFile);
 const fixturePath = fileURLToPath(new URL("../../spec/conformance/multi_window_parity.golden.json", import.meta.url));
@@ -20,7 +20,7 @@ const pythonSourceCore = !requireWheel && !pythonInstalledCore && spawnSync(
 ).status === 0;
 const pythonReady = pythonInstalledCore || pythonSourceCore;
 
-type Probe = Record<"bio" | "support" | "evidence", string>;
+type Probe = Record<"bio" | "support" | "evidence", string> & { nullEvidenceProb?: string };
 interface Report {
   windowCount: number; jdTokens: number;
   findings: Array<{ probabilities: Record<string, number> } & Record<string, unknown>>;
@@ -103,5 +103,73 @@ it.skipIf(!pythonReady && process.env.LOCALATS_PARITY_PYTHON === undefined)("mat
       executionProfileId: "localats-v1-4096-strict", evaluationDate: "2026-12-18",
       normalization: "SDK canonical text normalization", maxLogitDelta, maxProbabilityDelta,
       boundaryCases: node.coverage.length, audits: node.coverage.reduce((sum, row) => sum + row.reports.length, 0) }));
+  } finally { await pack.close(); }
+}, 25_000);
+
+it.skipIf(!pythonReady && process.env.LOCALATS_PARITY_PYTHON === undefined)("matches native Node and Python ORT on v2 jdOnlyBio and inline null-evidence slot", async () => {
+  expect(pythonReady, "LOCALATS_PARITY_PYTHON must be able to import onnxruntime and numpy").toBe(true);
+  const pack = await tempDirectory();
+  try {
+    const base = packFixture("v2-parity", "2.0.0", readerOnnxV2([7.75, 0.9, -0.5, -1.25], 0.25));
+    const synthetic = {
+      ...base,
+      pack: {
+        ...base.pack,
+        manifest: {
+          ...base.pack.manifest,
+          id: "localats-v2-parity",
+          filename: "localats-v2-parity.onnx",
+          jdOnlyBio: true,
+          includeNullSlot: true,
+        },
+      },
+    };
+    await writeFlatPack(pack.path, synthetic);
+    const options = { maxBuffer: 16 * 1024 * 1024, timeout: 20_000 };
+    const pyEnv = pythonInstalledCore
+      ? { ...process.env, PYTHONDONTWRITEBYTECODE: "1" }
+      : { ...process.env, PYTHONPATH: pythonSdk, PYTHONDONTWRITEBYTECODE: "1" };
+    const [nodeRun, pythonRun] = await Promise.all([
+      run(process.execPath, [fileURLToPath(new URL("./fixtures/parity-node.mjs", import.meta.url)), fixturePath, pack.path], options),
+      run(python, [fileURLToPath(new URL("./fixtures/parity-python.py", import.meta.url)), fixturePath, pack.path], {
+        ...options, env: pyEnv,
+      }),
+    ]);
+    const node: Receipt = JSON.parse(nodeRun.stdout);
+    const py: Receipt = JSON.parse(pythonRun.stdout);
+    expect(node.modelSha256).toBe(py.modelSha256);
+    expect(node.coverage.length).toBeGreaterThan(0);
+    expect(node.coverage.length).toBe(py.coverage.length);
+    let maxDelta = 0;
+    for (const [i, js] of node.coverage.entries()) {
+      const pyRow = py.coverage[i]!;
+      expect(js.probes.length).toBe(pyRow.probes.length);
+      for (const [j, probe] of js.probes.entries()) {
+        expect(probe.nullEvidenceProb).toBeDefined();
+        expect(pyRow.probes[j]?.nullEvidenceProb).toBeDefined();
+        for (const head of ["bio", "support", "evidence", "nullEvidenceProb"] as const) {
+          const left = Buffer.from(probe[head]!, "base64");
+          const right = Buffer.from(pyRow.probes[j]![head]!, "base64");
+          expect(left.length).toBe(right.length);
+          for (let offset = 0; offset < left.length; offset += 4) {
+            maxDelta = Math.max(maxDelta, Math.abs(left.readFloatLE(offset) - right.readFloatLE(offset)));
+          }
+        }
+      }
+      expect(js.reports.length).toBe(pyRow.reports.length);
+      for (const [j, { findings, ...summary }] of js.reports.entries()) {
+        const { findings: pyFindings, ...pySummary } = pyRow.reports[j]!;
+        expect(summary).toEqual(pySummary);
+        expect(findings.length).toBe(pyFindings.length);
+        for (const [k, { probabilities, ...finding }] of findings.entries()) {
+          const { probabilities: pyProbs, ...pyFinding } = pyFindings[k]!;
+          expect(finding).toEqual(pyFinding);
+          for (const label of Object.keys(probabilities)) {
+            maxDelta = Math.max(maxDelta, Math.abs(probabilities[label]! - pyProbs[label]!));
+          }
+        }
+      }
+    }
+    expect(maxDelta).toBeLessThanOrEqual(1e-4);
   } finally { await pack.close(); }
 }, 25_000);

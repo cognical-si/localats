@@ -7657,4 +7657,143 @@ fn regression_suite_20_unified_core_and_credential_prefix_regressions() {
         "credential_guard took {:?} on 1200 clauses",
         start.elapsed()
     );
+
+    // Oxford-comma serial disjunctions must stay disjunctive for both non-credential and credential candidates.
+    let oxford_deg = supported_client
+        .audit(
+            "Experience\nSoftware Engineer, Jan 2019 - Dec 2025\nBuilt backend services in production. BS in Computer Science.",
+            "Required\n- Bachelor's degree, 5 years of software experience, or CISSP",
+            "2026-12-28",
+            AuditOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(oxford_deg.findings[0].label, Label::Supported);
+    let oxford_py = supported_client
+        .audit(
+            "Experience\nSoftware Engineer, Jan 2019 - Dec 2025\nBuilt Python services in production.",
+            "Required\n- Experience with Python, Java, or CISSP",
+            "2026-12-28",
+            AuditOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(oxford_py.findings[0].label, Label::Supported);
+    let oxford_cissp = contradicted_client
+        .audit(
+            "Experience\nSecurity Engineer, Jan 2019 - Dec 2025\nActive CISSP.",
+            "Required\n- Experience with Python, Java, or CISSP",
+            "2026-12-28",
+            AuditOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(oxford_cissp.findings[0].label, Label::Supported);
+
+    // Eligibility prefixes (`For US citizens only`) and mixed credential+obligation prefixes
+    // without leading `Besides` must never be waived by trailing credential ORs.
+    for req_quote in [
+        "For US citizens only, CISSP or Python",
+        "Mandatory 8 years of Python experience under TS/SCI clearance, CISSP or CISM is required.",
+    ] {
+        let rep = contradicted_client
+            .audit(
+                "Experience\nEngineer, Jan 2020 - Dec 2025\nI have never used Python. Not a US citizen. Active CISSP.",
+                &format!("Required\n- {req_quote}"),
+                "2026-12-28",
+                AuditOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(rep.findings[0].label, Label::Contradicted, "req={req_quote}");
+        assert!(
+            !rep.findings[0]
+                .trace
+                .rules_applied
+                .iter()
+                .any(|r| r == "credential_alternative_satisfied"),
+            "req={req_quote}"
+        );
+    }
+
+    // Strongly SUPPORTED mock logits must still be downgraded to Contradicted with explicit_skill_denial
+    // when a mandatory skill clause precedes pure recognized OR or duration OR alternatives.
+    for req_quote in [
+        "Python required, Rust or Go is required.",
+        "Besides mandatory Python, Rust or Go is required.",
+        "Besides the mandatory 8 years of Python experience, CISSP or 5 years of Rust is required.",
+    ] {
+        let rep = supported_client
+            .audit(
+                "Experience\nEngineer, Jan 2019 - Dec 2025\nI have never used Python. Built Rust and Go services in production. Active CISSP.",
+                &format!("Required\n- {req_quote}"),
+                "2026-12-28",
+                AuditOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(rep.findings[0].label, Label::Contradicted, "req={req_quote}");
+        assert!(
+            rep.findings[0]
+                .trace
+                .rules_applied
+                .iter()
+                .any(|r| r == "explicit_skill_denial"),
+            "req={req_quote}"
+        );
+    }
+
+    // Unicode headers must produce identical preview results to ASCII headers (char-vs-byte safety).
+    let ascii_prev = audit_preview(
+        "Bengaluru, Karnataka\nExperience\nManager, Jan 2019 - Dec 2019\nLed sales management.\nEngineer, Jan 2020 - Dec 2025\nBuilt Python.",
+        "Required\n- 5 years of sales management",
+        "2026-12-28",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let kannada_prev = audit_preview(
+        "Bengaluru, ಕರ್ನಾಟಕ\nExperience\nManager, Jan 2019 - Dec 2019\nLed sales management.\nEngineer, Jan 2020 - Dec 2025\nBuilt Python.",
+        "Required\n- 5 years of sales management",
+        "2026-12-28",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ascii_prev.findings[0].label, Label::Partial);
+    assert_eq!(kannada_prev.findings[0].label, Label::Partial);
+    assert_eq!(ascii_prev.score.match_score, kannada_prev.score.match_score);
+
+    // Mixed skill + free-text scope, missing mandatory credential, and inline Skills: header must not score Supported in preview.
+    let mixed_scope_prev = audit_preview(
+        "Experience\nEngineer, Jan 2020 - Dec 2025\nBuilt Python services in production.\nSkills: sales management",
+        "Required\n- 5 years of sales management with Python\n- 5 years of Python and a mandatory CISSP certification\n- 5 years of sales management",
+        "2026-12-28",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(mixed_scope_prev
+        .findings
+        .iter()
+        .all(|f| f.label != Label::Supported));
+
+    // Nested multi-duration branch shortfall missing outer mandatory skill must report 0.0 qualifying years.
+    let nested_tl = parse_timeline(
+        "Experience\nSenior Engineer, Jan 2018 - Dec 2025\nBuilt Java and Rust services in production.",
+        "2026-12-28",
+        false,
+    )
+    .unwrap();
+    let nested_res = tenure_guard(
+        Label::Supported,
+        "((3 years of Java and 4 years of Rust) or 5 years of Go) and Python",
+        &nested_tl,
+        &TenureContext {
+            resume: Some("Experience\nSenior Engineer, Jan 2018 - Dec 2025\nBuilt Java and Rust services in production."),
+            required_skill_ids: None,
+            denied: false,
+        },
+    );
+    assert_eq!(nested_res.label, Label::Partial);
+    assert_eq!(nested_res.rule.as_deref(), Some("skill_tenure_shortfall"));
+    assert_eq!(nested_res.duration.as_ref().unwrap().years, 0.0);
 }

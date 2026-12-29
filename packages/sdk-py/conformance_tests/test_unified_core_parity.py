@@ -212,6 +212,41 @@ class TestUnifiedCoreParity(unittest.TestCase):
             verify_reserved_catalog_manifest(altered_flag, from_disk=True)
         self.assertIsNotNone(verify_reserved_catalog_manifest(avail_pack["manifest"], from_disk=True))
 
+        # Mutating exported V2_PACK_CATALOG cannot weaken canonical catalog integrity checks.
+        original_sha = V2_PACK_CATALOG[0]["manifest"]["sha256"]
+        try:
+            V2_PACK_CATALOG[0]["manifest"]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "does not match pinned catalog manifest"):
+                verify_reserved_catalog_manifest(V2_PACK_CATALOG[0]["manifest"], from_disk=True)
+        finally:
+            V2_PACK_CATALOG[0]["manifest"]["sha256"] = original_sha
+
+        # PyO3 flagged_copy_has_independent_evidence_json accepts omitted kind and rejects reversed spans.
+        self.assertFalse(_core.flagged_copy_has_independent_evidence_json(
+            json.dumps([{"quote": "one two three COPY", "charStart": 0, "charEnd": 18}]),
+            json.dumps([{"quote": "COPY", "charStart": 14, "charEnd": 18}]),
+        ))
+        with self.assertRaisesRegex(ValueError, "must not exceed end"):
+            _core.flagged_copy_has_independent_evidence_json(
+                json.dumps([{"quote": "abc", "charStart": 3, "charEnd": 1}]),
+                json.dumps([]),
+            )
+
+        # Custom camelCase backend window settings (windowMaxTokens / windowOverlapTokens) are honored.
+        class _CamelWindowReader(_MockReader):
+            max_tokens = 2048
+            windowMaxTokens = 64
+            windowOverlapTokens = 8
+
+        long_resume = "Experience\n" + " ".join(f"Python service module{i}" for i in range(80))
+        with LocalATS(backend=_CamelWindowReader(tokenizer), jd_only_bio_pass=True) as camel_ats:
+            camel_report = camel_ats.audit(
+                resume=long_resume,
+                job_description="Required\n- Python",
+                evaluation_date="2026-12-18",
+            )
+            self.assertGreater(camel_report.document_diagnostics["windowCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

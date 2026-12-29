@@ -44,7 +44,10 @@ def main():
                 selected = [token.id for token in resume_tokens[window["tokenStart"]:window["tokenEnd"]]]
                 ids = [tokenizer.cls_id, *job_ids, tokenizer.sep_id, *selected, tokenizer.sep_id]
                 output = backend.score(ReaderInput(ids, len(job_ids) + 2, [[float(i == 1) for i in range(len(ids))]]))
-                probes.append({head: encode(getattr(output, head)) for head in ("bio", "support", "evidence")})
+                probe = {head: encode(getattr(output, head)) for head in ("bio", "support", "evidence")}
+                if output.null_evidence_prob is not None:
+                    probe["nullEvidenceProb"] = encode(output.null_evidence_prob)
+                probes.append(probe)
             reports = []
             for policy in item["policies"]:
                 report = engine.audit(resume=resume, job_description=job, evaluation_date="2026-12-18", policy=policy).to_dict()

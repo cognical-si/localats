@@ -104,25 +104,23 @@ def read_manifest(directory, manifest=None):
 def verify_reserved_catalog_manifest(manifest, *, from_disk: bool):
     """Enforce exact canonical manifest pinning for reserved catalog model IDs loaded from disk.
 
-    Returns the matched available catalog entry when present, or ``None`` for non-catalog models
-    and caller-supplied custom in-memory manifest dicts.
+    Uses the immutable private shipped catalog snapshot so mutating exported catalog variables
+    cannot weaken integrity verification. Returns the matched available catalog entry when
+    present, or ``None`` for non-catalog models and custom in-memory manifest dicts.
     """
-    from ..router import DEFAULT_PACK_CATALOG, V2_PACK_CATALOG
+    from ..router import canonical_pack_catalog
 
+    catalog = canonical_pack_catalog()
     model_id = manifest.get("id")
     version = manifest.get("version")
-    reserved_ids = set()
-    available_match = None
-    for catalog in (V2_PACK_CATALOG, DEFAULT_PACK_CATALOG):
-        for entry in catalog:
-            eid = entry.get("id")
-            if isinstance(eid, str):
-                reserved_ids.add(eid)
-            if (entry.get("status") == "available"
-                    and eid == model_id
-                    and entry.get("version") == version
-                    and available_match is None):
-                available_match = entry
+    reserved_ids = {entry.get("id") for entry in catalog if isinstance(entry.get("id"), str)}
+    available_match = next(
+        (entry for entry in catalog
+         if entry.get("status") == "available"
+         and entry.get("id") == model_id
+         and entry.get("version") == version),
+        None,
+    )
 
     if from_disk and model_id in reserved_ids:
         if available_match is None:
@@ -138,6 +136,19 @@ def verify_reserved_catalog_manifest(manifest, *, from_disk: bool):
     if available_match is not None and manifest == available_match["manifest"]:
         return available_match
     return None
+
+
+def find_canonical_catalog_entry_for_weights(model_id: str, weights_sha256: str):
+    """Look up an immutable shipped catalog entry matching a known model ID and weights SHA-256."""
+    from ..router import canonical_pack_catalog
+
+    return next(
+        (entry for entry in canonical_pack_catalog()
+         if entry.get("status") == "available"
+         and entry.get("id") == model_id
+         and entry.get("manifest", {}).get("sha256") == weights_sha256),
+        None,
+    )
 
 
 def read_pack(directory, manifest, tokenizer_path, *, tokenizer_bytes=None):

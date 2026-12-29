@@ -2111,6 +2111,9 @@ pub fn tenure_guard(
                     {
                         inner.label = Label::Partial;
                         inner.rule = Some("skill_tenure_shortfall".to_string());
+                        if let Some(ref mut d) = inner.duration {
+                            d.years = 0.0;
+                        }
                     }
                     inner
                 } else if b_min <= 0.0 {
