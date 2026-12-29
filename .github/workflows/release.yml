@@ -51,16 +51,21 @@ jobs:
               if pkg["name"] != expected_name or pkg["version"] != version:
                   raise SystemExit(f"{path} name or version does not match {expected_name}@{version}.")
 
-          # TypeScript SDK & MCP server
-          for directory, name in (("sdk-ts", "@cognical/localats"), ("mcp-server", "@cognical/localats-mcp")):
-              path = f"packages/{directory}/package.json"
+          # TypeScript SDK, MCP server, and Browser app
+          for path, name, require_repo in (
+              ("packages/sdk-ts/package.json", "@cognical/localats", True),
+              ("packages/mcp-server/package.json", "@cognical/localats-mcp", True),
+              ("apps/browser/package.json", "@cognical/localats-browser", False),
+          ):
               package = json.loads(Path(path).read_text())
               if package["name"] != name or package["version"] != version:
                   raise SystemExit(f"{path} name or version does not match the release.")
-              if package["repository"]["url"] != repository:
+              if require_repo and package["repository"]["url"] != repository:
                   raise SystemExit(f"{path} repository does not match the provenance source.")
-              if directory == "mcp-server" and package["dependencies"]["@cognical/localats"] != version:
-                  raise SystemExit("The MCP SDK dependency must exactly match the release version.")
+              if name in ("@cognical/localats-mcp", "@cognical/localats-browser"):
+                  dep = package.get("dependencies", {}).get("@cognical/localats")
+                  if dep != version:
+                      raise SystemExit(f"{path} @cognical/localats dependency ({dep}) must exactly match {version}.")
 
           # Python project & package version
           project = tomllib.loads(Path("packages/sdk-py/pyproject.toml").read_text())["project"]
@@ -95,10 +100,13 @@ jobs:
           cargo clippy --manifest-path packages/sdk-rs/Cargo.toml --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
           RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path packages/sdk-rs/Cargo.toml --no-deps --all-features --locked
           cargo package --manifest-path packages/sdk-rs/Cargo.toml --locked
+          mkdir -p dist-crate
+          cp target/package/localats-*.crate dist-crate/
+          (cd dist-crate && sha256sum -- localats-*.crate > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rust-crate
-          path: target/package/localats-*.crate
+          path: dist-crate/*
           if-no-files-found: error
 
   wasm-and-npm:
@@ -122,7 +130,7 @@ jobs:
           node-version: 24
           cache: npm
           registry-url: https://registry.npmjs.org
-      - name: Build deterministic WASM core, TS SDK, MCP server, and Browser app
+      - name: Build deterministic WASM core, test all JS/TS workspaces, and pack verified tarballs
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
@@ -130,15 +138,27 @@ jobs:
           npm ci
           npm run build:wasm -w @cognical/localats
           npm run build
-          npm test -w @cognical/localats
           npm test
           mkdir -p dist-npm
           npm pack --workspace @cognical/localats --pack-destination dist-npm
           npm pack --workspace @cognical/localats-mcp --pack-destination dist-npm
+          (cd dist-npm && sha256sum -- *.tgz > SHA256SUMS)
+      - name: Smoke-test packed npm tarballs in an isolated install
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          sdk_tgz="$(realpath dist-npm/cognical-localats-[0-9]*.tgz)"
+          (
+            cd "$tmp"
+            npm init -y >/dev/null
+            npm install --ignore-scripts --no-audit --no-fund "$sdk_tgz"
+            node --input-type=module -e "import { normalizeText } from '@cognical/localats'; import { auditPreview } from '@cognical/localats/rules'; if (normalizeText('ﬁle') !== 'file') throw new Error('normalize failed'); const r = auditPreview({ resume: 'Built Python in production.', jobDescription: 'Required\n- Python', evaluationDate: '2026-12-18' }); if (r.schemaVersion !== 'localats.preview.v1') throw new Error('bad preview schema');"
+          )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: npm-tarballs
-          path: dist-npm/*.tgz
+          path: dist-npm/*
           if-no-files-found: error
 
   python-wheels:
@@ -231,8 +251,47 @@ jobs:
           path: dist-sdist/*.tar.gz
           if-no-files-found: error
 
+  cross-runtime-parity:
+    needs: [wasm-and-npm, python-wheels]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Rust wasm32 target and pinned wasm-bindgen-cli
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.100
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wheel-ubuntu-latest-x86_64
+          path: dist-wheel
+      - name: Run mandatory Node vs Python ORT parity test against installed wheel
+        run: |
+          set -euo pipefail
+          python3 -m venv parity-venv
+          parity-venv/bin/pip install --no-deps dist-wheel/*.whl
+          parity-venv/bin/pip install 'onnxruntime==1.22.0' numpy
+          npm ci
+          npm run build:wasm -w @cognical/localats
+          npm run build -w @cognical/localats
+          npm run build -w @cognical/localats-mcp
+          LOCALATS_PARITY_PYTHON="$(realpath parity-venv/bin/python)" npm test -w @cognical/localats-mcp -- tests/cross-runtime-parity.test.ts
+
   verify-all-artifacts:
-    needs: [rust-package, wasm-and-npm, python-wheels, python-sdist]
+    needs: [rust-package, wasm-and-npm, python-wheels, python-sdist, cross-runtime-parity]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -245,19 +304,24 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
-      - name: Collect and verify Python distributions
+      - name: Collect and verify Python distributions separately from checksums
         run: |
           set -euo pipefail
           python3 -m pip install twine
-          mkdir -p dist-py
+          mkdir -p dist-py dist-py-meta
           find artifacts -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec cp {} dist-py/ \;
           ls -lh dist-py
-          twine check --strict dist-py/*
-          (cd dist-py && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
+          twine check --strict dist-py/*.whl dist-py/*.tar.gz
+          (cd dist-py && sha256sum -- *.whl *.tar.gz > ../dist-py-meta/SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verified-python-dist
           path: dist-py/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-python-checksums
+          path: dist-py-meta/SHA256SUMS
           if-no-files-found: error
 
   publish-crates:
@@ -271,11 +335,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Publish localats crate to crates.io (idempotent)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rust-crate
+          path: verified-crate
+      - name: Verify crate artifact digest and publish to crates.io (idempotent)
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
+          (cd verified-crate && sha256sum -c SHA256SUMS)
           version="${GITHUB_REF_NAME#v}"
           http_code="$(curl -sS -o /dev/null -w '%{http_code}' -A 'localats-release-ci' "https://crates.io/api/v1/crates/localats/${version}")"
           if [[ "$http_code" == "200" ]]; then
@@ -286,13 +355,20 @@ jobs:
             printf 'Unexpected crates.io HTTP status %s while checking localats@%s.\n' "$http_code" "$version" >&2
             exit 1
           fi
+          cargo package --manifest-path packages/sdk-rs/Cargo.toml --locked --no-verify
+          expected_sha="$(awk '{print $1}' verified-crate/SHA256SUMS)"
+          actual_sha="$(sha256sum "target/package/localats-${version}.crate" | awk '{print $1}')"
+          if [[ "$expected_sha" != "$actual_sha" ]]; then
+            printf 'Packaged crate SHA-256 mismatch: expected %s, got %s.\n' "$expected_sha" "$actual_sha" >&2
+            exit 1
+          fi
           test -n "$CARGO_REGISTRY_TOKEN"
-          cargo publish --manifest-path packages/sdk-rs/Cargo.toml --locked
+          cargo publish --manifest-path packages/sdk-rs/Cargo.toml --locked --no-verify
 
   publish-npm:
     needs: verify-all-artifacts
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -300,31 +376,26 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Install Rust wasm32 target and pinned wasm-bindgen-cli
-        run: |
-          set -euo pipefail
-          rustup target add wasm32-unknown-unknown
-          cargo install --locked wasm-bindgen-cli --version 0.2.100
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-          cache: npm
           registry-url: https://registry.npmjs.org
-      - name: Build and publish npm packages in dependency order
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-tarballs
+          path: dist-npm
+      - name: Verify and publish pre-built npm tarballs in dependency order (no scripts, no rebuild)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           set -euo pipefail
-          npm ci
-          npm run build:wasm -w @cognical/localats
-          npm run build
-          npm test -w @cognical/localats
-
+          (cd dist-npm && sha256sum -c SHA256SUMS)
           version="${GITHUB_REF_NAME#v}"
+          sdk_tarball="dist-npm/cognical-localats-${version}.tgz"
+          mcp_tarball="dist-npm/cognical-localats-mcp-${version}.tgz"
+          test -f "$sdk_tarball"
+          test -f "$mcp_tarball"
+
           registry_errors="$(mktemp)"
           trap 'rm -f "$registry_errors"' EXIT
 
@@ -342,8 +413,8 @@ jobs:
             return 2
           }
 
-          publish_once() {
-            local package="$1" status attempt
+          publish_tarball() {
+            local package="$1" tarball="$2" status attempt
             if published "$package"; then
               printf '%s@%s is already published.\n' "$package" "$version"
               return 0
@@ -352,7 +423,7 @@ jobs:
               if [[ "$status" != 1 ]]; then return "$status"; fi
             fi
             test -n "$NODE_AUTH_TOKEN"
-            npm publish --workspace "$package" --registry=https://registry.npmjs.org --access public --provenance
+            npm publish "$tarball" --ignore-scripts --registry=https://registry.npmjs.org --access public --provenance
             for ((attempt=0; attempt<18; attempt++)); do
               if published "$package"; then return 0; else status=$?; fi
               if [[ "$status" != 1 ]]; then return "$status"; fi
@@ -362,8 +433,8 @@ jobs:
             return 1
           }
 
-          publish_once '@cognical/localats'
-          publish_once '@cognical/localats-mcp'
+          publish_tarball '@cognical/localats' "$sdk_tarball"
+          publish_tarball '@cognical/localats-mcp' "$mcp_tarball"
           published '@cognical/localats'
           published '@cognical/localats-mcp'
 
@@ -380,6 +451,15 @@ jobs:
         with:
           name: verified-python-dist
           path: dist-py
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-python-checksums
+          path: dist-py-meta
+      - name: Verify checksums before upload (keep dist-py strictly distribution files only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist-py && sha256sum -c ../dist-py-meta/SHA256SUMS)
       - name: Publish Python distributions with Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
@@ -400,12 +480,17 @@ jobs:
         with:
           name: verified-python-dist
           path: dist-py
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-python-checksums
+          path: dist-py
       - name: Attach Python distributions and checksums to GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
+          (cd dist-py && sha256sum -c SHA256SUMS)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" dist-py/* --repo "$GITHUB_REPOSITORY" --clobber
           else

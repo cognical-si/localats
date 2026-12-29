@@ -205,7 +205,7 @@ async function read(file: File) {
     // Never leave a prior candidate's résumé active when a replacement file fails to read.
     prepared = undefined;
     resume.value = "";
-    controller.invalidate();
+    updateInputs();
     fileStatus.classList.add("error");
     fileStatus.textContent = error instanceof Error ? error.message : text("fileFailed");
   } finally {

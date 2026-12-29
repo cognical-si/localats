@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from ..types import ReaderOutput
-from .pack import manifest_jd_only_bio, read_pack, verify_file, model_info
+from .pack import manifest_jd_only_bio, read_pack, model_info
 
 
 def build_reader_class():
@@ -170,36 +170,49 @@ class Torch1BBackend:
         self.manifest, self.tokenizer = read_pack(self.directory, self.manifest_source, self.directory / "tokenizer.json")
         if self.manifest["id"] not in ("localats-v1-1b-tech-en", "localats-v2-1b-tech-en") or not self.manifest["filename"].endswith(".safetensors"):
             raise ValueError("Expected a LocalATS v1/v2 1B safetensors model manifest")
+        from ..router import DEFAULT_PACK_CATALOG, V2_PACK_CATALOG
+        from .pack import open_regular_file, read_verified_bytes
+        from hashlib import sha256 as _sha256
+        import json as _json
+
+        catalog_match = next(
+            (p for cat in (V2_PACK_CATALOG, DEFAULT_PACK_CATALOG) for p in cat
+             if p.get("status") == "available"
+             and p.get("id") == self.manifest["id"]
+             and p.get("version") == self.manifest["version"]),
+            None,
+        )
+        if self.manifest_source is None and catalog_match is not None:
+            pinned_m = catalog_match["manifest"]
+            if (self.manifest.get("sha256") != pinned_m["sha256"]
+                    or self.manifest.get("bytes") != pinned_m["bytes"]
+                    or self.manifest.get("filename") != pinned_m["filename"]
+                    or (pinned_m.get("tokenizerSha256") is not None
+                        and self.manifest.get("tokenizerSha256") != pinned_m["tokenizerSha256"])):
+                raise ValueError("Manifest for known 1B model does not match pinned catalog digest")
+
         weights_path = self.directory / self.manifest["filename"]
-        verify_file(weights_path, self.manifest)
+        verified_weight_bytes = read_verified_bytes(weights_path, self.manifest)
+
         config_sha = self._config_sha256
         config_bytes = self._config_bytes
-        if config_sha is None:
-            from ..router import V2_PACK_CATALOG
-            pinned = next(
-                (p for p in V2_PACK_CATALOG
-                 if p.get("status") == "available"
-                 and p.get("id") == self.manifest["id"]
-                 and p.get("version") == self.manifest["version"]
-                 and p.get("manifest", {}).get("sha256") == self.manifest["sha256"]),
-                None,
-            )
-            if pinned is not None and pinned.get("configSha256"):
-                config_sha = pinned["configSha256"]
-                config_bytes = pinned.get("configBytes")
+        if config_sha is None and catalog_match is not None and catalog_match.get("configSha256"):
+            config_sha = catalog_match["configSha256"]
+            config_bytes = catalog_match.get("configBytes")
         config_path = self.directory / "config.json"
-        if config_sha is not None:
-            from .pack import read_verified_bytes, open_regular_file
-            from hashlib import sha256 as _sha256
-            if config_bytes is not None:
-                read_verified_bytes(config_path, {"bytes": config_bytes, "sha256": config_sha})
-            else:
-                with open_regular_file(config_path) as (handle, _info):
-                    raw_cfg = handle.read()
-                if _sha256(raw_cfg).hexdigest() != config_sha:
-                    raise ValueError("Model config.json SHA-256 mismatch")
+        if config_sha is not None and config_bytes is not None:
+            raw_cfg = read_verified_bytes(config_path, {"bytes": config_bytes, "sha256": config_sha})
+        else:
+            with open_regular_file(config_path) as (handle, _info):
+                raw_cfg = handle.read()
+            if config_sha is not None and _sha256(raw_cfg).hexdigest() != config_sha:
+                raise ValueError("Model config.json SHA-256 mismatch")
+        cfg_dict = _json.loads(raw_cfg.decode("utf-8"))
+        if not isinstance(cfg_dict, dict) or not isinstance(cfg_dict.get("model_type"), str):
+            raise ValueError("Invalid model config.json")
+
         import torch
-        from safetensors.torch import load_file
+        from safetensors.torch import load as load_safetensors_bytes
         from transformers import AutoConfig, AutoModel
 
         device = self.device
@@ -209,18 +222,27 @@ class Torch1BBackend:
             raise ValueError("Device must be auto, cpu, cuda, cuda:N, or mps")
         self.runtime = device
         self.torch = torch
-        # Full reader weights include the encoder. Config construction is local
-        # and strict state loading verifies every backbone and head parameter.
-        config = AutoConfig.from_pretrained(str(self.directory), local_files_only=True, trust_remote_code=False)
+        # Construct both config and state strictly from the already-verified in-memory bytes
+        # so no file is reopened after SHA-256 verification.
+        model_type = cfg_dict["model_type"]
+        config = AutoConfig.for_model(model_type, **{k: v for k, v in cfg_dict.items() if k != "model_type"})
         if getattr(config, "max_position_embeddings", 0) < self.manifest["maxTokens"]:
             raise ValueError("Encoder context is smaller than the manifest context")
-        state = load_file(str(weights_path), device=device)
+        state = load_safetensors_bytes(verified_weight_bytes)
+        del verified_weight_bytes
+        if device != "cpu":
+            state = {k: v.to(device=device) for k, v in state.items()}
         use_null_slot = bool(
             getattr(config, "localats_use_null_evidence_slot", False)
             or self.manifest.get("includeNullSlot")
             or "null_evidence_key" in state
         )
         support_head_type = "factored" if "support_presence.weight" in state else "flat"
+        declared_head_type = self.manifest.get("supportHeadType")
+        if declared_head_type is not None and declared_head_type != support_head_type:
+            raise ValueError(
+                f"Manifest supportHeadType ({declared_head_type}) does not match weights ({support_head_type})"
+            )
         self._use_null_slot = use_null_slot
         with torch.device("meta"):
             encoder = AutoModel.from_config(config, trust_remote_code=False, attn_implementation="sdpa")

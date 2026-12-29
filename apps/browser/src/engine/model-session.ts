@@ -52,6 +52,25 @@ function browserWorker() {
   return worker;
 }
 
+async function coreWasmShellCached(): Promise<boolean> {
+  if (!import.meta.env.PROD) return true;
+  if (!navigator.serviceWorker?.controller || typeof caches === "undefined") return false;
+  try {
+    const names = await caches.keys();
+    for (const name of names) {
+      if (!name.startsWith("localats-shell-")) continue;
+      const cache = await caches.open(name);
+      const keys = await cache.keys();
+      if (keys.some((req) => /\/assets\/core_bg-[\w-]+\.wasm$/.test(new URL(req.url).pathname))) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function modelSessionState() {
   let integrity: "verified" | "missing" | "failed";
   try {
@@ -61,6 +80,7 @@ export async function modelSessionState() {
     integrity = error instanceof PackLoadError && error.code === "MODEL_NOT_READY" ? "missing" : "failed";
   }
   const verifiedCached = integrity === "verified";
+  const shellReady = verifiedCached && await coreWasmShellCached();
   return {
     schemaVersion: "localats.tool.model-status.v1",
     activeSession: identity ? { ...identity, runtime: "browser-wasm" } : null,
@@ -71,9 +91,9 @@ export async function modelSessionState() {
     availableModels: [pack],
     plannedModels: V2_PACK_CATALOG.filter(({ status }) => status === "planned"),
     supportedLanguages: pack.languages, supportedSegments: pack.segments,
-    offlineReady: verifiedCached, cacheLocationKind: "default",
+    offlineReady: shellReady, cacheLocationKind: "default",
     loaded: !!identity, loading: !!loading, verifiedCached,
-    durable: identity ? durable : verifiedCached, neuralReady: verifiedCached && !loading,
+    durable: identity ? durable : shellReady, neuralReady: verifiedCached && !loading,
     lastAuditEngine,
   };
 }
@@ -96,7 +116,7 @@ export async function offlinePackVerified(): Promise<boolean> {
   try {
     if (import.meta.env.PROD) {
       await checkCachedBrowserPack(model, runtimeOptions());
-      return true;
+      return await coreWasmShellCached();
     }
     return Boolean(await getCachedModelManifest(baseUrl, pack.manifest));
   } catch {
@@ -115,7 +135,7 @@ async function startLoad(cacheOnly: boolean, signal?: AbortSignal, progress?: Pr
       }, signal, progress);
       signal?.throwIfAborted();
       identity = result.identity;
-      durable = result.persisted && (!import.meta.env.PROD || !navigator.serviceWorker?.controller || await offlinePackVerified());
+      durable = result.persisted && (!import.meta.env.PROD || (Boolean(navigator.serviceWorker?.controller) && await offlinePackVerified()));
       return { persisted: durable };
     } catch (error) {
       // A failed load must not leave a seemingly usable old load ID in the app.

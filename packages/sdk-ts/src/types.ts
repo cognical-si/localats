@@ -144,13 +144,16 @@ export interface PreviewFinding {
   evidenceSpans: PreviewEvidenceSpan[];
   subSkills: Skill[];
 }
-export interface PreviewReport extends Omit<AuditReportV1, "findings"> {
+export interface PreviewReport extends Omit<AuditReportV1, "schemaVersion" | "findings"> {
+  schemaVersion: "localats.preview.v1";
   findings: PreviewFinding[];
 }
 export interface PreparedJob {
   readonly normalizedJdSha256: string;
   readonly modelId: string;
   readonly modelSha256: string;
+  readonly tokenizerSha256: string;
+  readonly extractionMaxTokens: number;
   readonly requirements: Requirement[];
   readonly diagnostics: JobExtractionDiagnostics;
   dispose(): void;

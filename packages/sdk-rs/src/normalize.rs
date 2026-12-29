@@ -214,7 +214,7 @@ pub fn normalize_with_utf16_offsets(text: &str) -> (String, Vec<(usize, usize)>)
     let raw_map = OffsetMap::new(text);
     let (normalized, scalar_offsets) = normalize_with_offsets(text);
     let mut out = Vec::with_capacity(normalized.encode_utf16().count());
-    for (ch, (raw_s, raw_e)) in normalized.chars().zip(scalar_offsets.into_iter()) {
+    for (ch, (raw_s, raw_e)) in normalized.chars().zip(scalar_offsets) {
         let span = (raw_map.to_utf16(raw_s), raw_map.to_utf16(raw_e));
         for _ in 0..ch.len_utf16() {
             out.push(span);

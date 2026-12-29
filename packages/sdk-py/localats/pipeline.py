@@ -18,6 +18,57 @@ class ExtractedJobRequirements(list):
         self._diagnostics = diagnostics
         self._prepared_job = prepared_job
 
+    def _invalidate(self):
+        self._prepared_job = None
+
+    def __setitem__(self, index, value):
+        self._invalidate()
+        return super().__setitem__(index, value)
+
+    def __delitem__(self, index):
+        self._invalidate()
+        return super().__delitem__(index)
+
+    def append(self, value):
+        self._invalidate()
+        return super().append(value)
+
+    def extend(self, values):
+        self._invalidate()
+        return super().extend(values)
+
+    def insert(self, index, value):
+        self._invalidate()
+        return super().insert(index, value)
+
+    def pop(self, index=-1):
+        self._invalidate()
+        return super().pop(index)
+
+    def remove(self, value):
+        self._invalidate()
+        return super().remove(value)
+
+    def clear(self):
+        self._invalidate()
+        return super().clear()
+
+    def reverse(self):
+        self._invalidate()
+        return super().reverse()
+
+    def sort(self, *args, **kwargs):
+        self._invalidate()
+        return super().sort(*args, **kwargs)
+
+    def __iadd__(self, other):
+        self._invalidate()
+        return super().__iadd__(other)
+
+    def __imul__(self, count):
+        self._invalidate()
+        return super().__imul__(count)
+
     @property
     def requirements(self):
         return self
@@ -243,8 +294,11 @@ def _report_from_dict(raw: dict) -> AuditReportV1:
 
 def extract_job_requirements(job: str, backend, tokenizer=None, *, cancellation=None, **_options) -> ExtractedJobRequirements:
     """Run the JD-only BIO extraction pass and return resolved requirements with diagnostics."""
+    cancel_token = _core.CancellationToken()
+
     def check():
         if cancellation is not None and cancellation():
+            cancel_token.cancel()
             raise InterruptedError("LocalATS audit cancelled")
 
     check()
@@ -264,14 +318,17 @@ def extract_job_requirements(job: str, backend, tokenizer=None, *, cancellation=
         int(backend.max_tokens),
         json.dumps(info),
         job,
+        cancellation=cancel_token,
     )
     while True:
         check()
         step = json.loads(session.next_step_json())
+        check()
         if step["kind"] == "complete":
             prepared = session.take_prepared_job()
             reqs = json.loads(prepared.requirements_json())
             diags = json.loads(prepared.diagnostics_json())
+            check()
             return ExtractedJobRequirements(reqs, diags, prepared_job=prepared)
         input_ids = _unpack_u32_le(session.take_input_ids_bytes())
         membership = _unpack_f32_matrix(
@@ -306,10 +363,13 @@ def audit(
     if jd_only_bio_pass is not None and type(jd_only_bio_pass) is not bool:
         raise ValueError("jd_only_bio_pass must be a boolean")
 
+    cancel_token = _core.CancellationToken()
+
     def check():
         if cancellation is not None:
             result = cancellation()
             if result:
+                cancel_token.cancel()
                 raise InterruptedError("LocalATS audit cancelled")
 
     check()
@@ -322,7 +382,10 @@ def audit(
     if isinstance(provided, _core.PreparedJob):
         bound_prepared = provided
     elif isinstance(provided, ExtractedJobRequirements) and isinstance(provided.prepared_job, _core.PreparedJob):
-        bound_prepared = provided.prepared_job
+        if list(provided) == json.loads(provided.prepared_job.requirements_json()):
+            bound_prepared = provided.prepared_job
+        else:
+            pre_extracted_json = json.dumps(list(provided))
     elif provided is not None:
         pre_extracted_json = json.dumps(list(provided))
 
@@ -351,12 +414,16 @@ def audit(
         evaluation_date,
         prepared_job=bound_prepared,
         pre_extracted_json=pre_extracted_json,
+        cancellation=cancel_token,
     )
     while True:
         check()
         step = json.loads(session.next_step_json())
+        check()
         if step["kind"] == "complete":
-            return _report_from_dict(step["report"])
+            report = _report_from_dict(step["report"])
+            check()
+            return report
         input_ids = _unpack_u32_le(session.take_input_ids_bytes())
         membership = _unpack_f32_matrix(
             session.take_membership_f32_bytes(),

@@ -1394,12 +1394,36 @@ fn split_mandatory_clauses(text: &str) -> Vec<&str> {
         .collect();
     let text_ends_with_obligation =
         !top_commas.is_empty() && ENDS_WITH_OBLIGATION_RE.is_match(text);
+    let has_mandatory_prefix_obligation = |piece: &str| -> bool {
+        let low = piece.to_ascii_lowercase();
+        let has_additive_or_mandatory = low.contains("besides")
+            || low.contains("in addition to")
+            || low.contains("on top of")
+            || low.contains("apart from")
+            || low.contains("along with")
+            || low.contains("as well as")
+            || low.contains("mandatory")
+            || low.contains("required")
+            || low.contains("must ")
+            || low.contains("experience")
+            || low.contains("degree")
+            || low.contains("bachelor")
+            || low.contains("master")
+            || low.contains("phd");
+        has_additive_or_mandatory
+            || !crate::structure::tech_skills::match_tech_skills(piece).is_empty()
+            || crate::guardrails::tenure_guard::minimum_years(piece).is_some()
+    };
     for (k, &idx) in top_commas.iter().enumerate() {
         let seg_start = if k == 0 { 0 } else { top_commas[k - 1] + 1 };
         let seg_left = text[seg_start..idx].trim();
         let left_obligation = ENDS_WITH_OBLIGATION_RE.is_match(seg_left);
         let is_last_comma = k + 1 == top_commas.len();
         let right = text[idx + 1..].trim();
+        let left_mandatory_prefix = !has_any_named_cert(seg_left)
+            && !has_any_named_clearance_req(seg_left)
+            && has_mandatory_prefix_obligation(seg_left)
+            && (has_any_named_cert(right) || has_any_named_clearance_req(right));
         let right_trailing_mandatory = is_last_comma
             && first_top_or.is_some_and(|p| p < idx)
             && last_top_or.is_none_or(|p| p < idx)
@@ -1409,7 +1433,7 @@ fn split_mandatory_clauses(text: &str) -> Vec<&str> {
             && right.contains(')')
             && OR_WORD_RE.is_match(right)
             && (has_any_named_cert(seg_left) || has_any_named_clearance_req(seg_left));
-        if left_obligation || right_trailing_mandatory || right_paren_group {
+        if left_obligation || left_mandatory_prefix || right_trailing_mandatory || right_paren_group {
             cuts.push((idx, idx + 1));
         }
     }
@@ -1492,15 +1516,38 @@ fn split_top_level_or_branches(clause: &str) -> Vec<(&str, bool)> {
                 if !last_piece.is_empty() {
                     pieces.push(last_piece);
                 }
-                // Drop leading non-credential preambles before the first credential item
-                // (`"For software engineers, CISSP"` -> `["CISSP"]`), while keeping genuine
-                // Oxford credential lists (`"CISSP, CISM"` -> `["CISSP", "CISM"]`).
+                // Drop ONLY benign non-credential audience/context preambles before the first
+                // credential item (`"For software engineers, CISSP"` -> `["CISSP"]`), while NEVER
+                // discarding a prefix that carries a tech skill, duration, or mandatory/additive cue.
                 let first_cred_idx = pieces
                     .iter()
                     .position(|p| has_any_named_cert(p) || has_any_named_clearance_req(p));
+                let prefix_has_obligation = first_cred_idx.is_some_and(|fidx| {
+                    pieces[..fidx].iter().any(|p| {
+                        let low = p.to_ascii_lowercase();
+                        !crate::structure::tech_skills::match_tech_skills(p).is_empty()
+                            || crate::guardrails::tenure_guard::minimum_years(p).is_some()
+                            || low.contains("besides")
+                            || low.contains("in addition")
+                            || low.contains("on top of")
+                            || low.contains("apart from")
+                            || low.contains("mandatory")
+                            || low.contains("required")
+                            || low.contains("must ")
+                            || low.contains("experience")
+                            || low.contains("degree")
+                            || low.contains("bachelor")
+                            || low.contains("master")
+                            || low.contains("phd")
+                    })
+                });
                 if let Some(fidx) = first_cred_idx {
-                    for piece in &pieces[fidx..] {
-                        out.push((piece, false));
+                    if prefix_has_obligation {
+                        out.push((seg, false));
+                    } else {
+                        for piece in &pieces[fidx..] {
+                            out.push((piece, false));
+                        }
                     }
                 } else {
                     out.push((seg, false));

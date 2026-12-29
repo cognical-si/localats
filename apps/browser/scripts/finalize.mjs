@@ -115,7 +115,7 @@ const paths = (await readdir(dist, { recursive: true, withFileTypes: true }))
   .filter((item) => item.isFile()
     && !["_headers", "sw.js", "404.html", "og.jpg"].includes(item.name)
     && !/^ort\.webgpu\.min-[\w-]+\.js$/.test(item.name))
-  .map((item) => join(item.parentPath, item.name).slice(dist.length))
+  .map((item) => join(item.parentPath, item.name).slice(dist.length).replaceAll("\\", "/"))
   .sort();
 const template = await readFile(new URL("./sw.js", import.meta.url), "utf8");
 const hash = createHash("sha256").update(template);
@@ -132,7 +132,7 @@ const expectedCoreWasmSha = createHash("sha256").update(sdkCoreWasm).digest("hex
 for (const file of await readdir(dist, { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue;
   const filename = join(file.parentPath, file.name);
-  const rel = filename.slice(dist.length);
+  const rel = filename.slice(dist.length).replaceAll("\\", "/");
   const buffer = await readFile(filename);
   if (/^assets\/core_bg-[\w-]+\.wasm$/.test(rel)) {
     const actualSha = createHash("sha256").update(buffer).digest("hex");

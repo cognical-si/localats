@@ -622,6 +622,7 @@ fn prepared_job_binding_and_document_metadata_propagation() {
     }
 
     // M-R2-3 / M-R3-4: Mid-audit cancellation triggered after scoring aborts before final report return
+    let prepared_big = extract_job_requirements(job_java, &mut big_backend, None).unwrap();
     let mid_cancel = CancellationToken::new();
     big_backend.cancel_after_score = Some(mid_cancel.clone());
     let cancelled = audit_resume(
@@ -631,7 +632,7 @@ fn prepared_job_binding_and_document_metadata_propagation() {
         "2026-12-28",
         Policy::Strict,
         AuditOptions {
-            prepared_job: Some(&prepared),
+            prepared_job: Some(&prepared_big),
             cancellation: Some(mid_cancel),
             ..AuditOptions::default()
         },

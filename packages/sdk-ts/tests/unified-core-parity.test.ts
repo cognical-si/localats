@@ -3,8 +3,11 @@ import {
   ByteLevelBpeTokenizer,
   createLocalATS,
   extractJobRequirements,
+  LocalAtsLimitError,
   normalizeWithOffsets,
 } from "../src/index.js";
+import { flaggedCopyHasIndependentEvidence } from "../src/guardrails/copy-guard.js";
+import { runReader } from "../src/runtime/onnx-reader.js";
 import {
   auditPreview,
   matchTechSkills,
@@ -99,7 +102,7 @@ describe("unified Rust/WASM deterministic core parity", () => {
     }
   });
 
-  it("runs deterministic auditPreview via Rust core with UTF-16 spans", () => {
+  it("runs deterministic auditPreview via Rust core with UTF-16 spans and distinct preview schema", () => {
     const job = "Requirements:\n- Production experience with Python\n- Active TS/SCI clearance";
     const resume = "🚀 Experience:\n- Built and operated Python services in production (2021 - Present).";
     const preview = auditPreview({
@@ -107,6 +110,7 @@ describe("unified Rust/WASM deterministic core parity", () => {
       jobDescription: job,
       evaluationDate: "2026-12-18",
     });
+    expect(preview.schemaVersion).toBe("localats.preview.v1");
     expect(preview.model.backend).toBe("preview");
     expect(preview.findings.length).toBeGreaterThanOrEqual(2);
     const pyFinding = preview.findings.find((f) => f.text.includes("Python"));
@@ -116,5 +120,91 @@ describe("unified Rust/WASM deterministic core parity", () => {
     }
     const reqs = resolveRequirements(job);
     expect(reqs.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("throws real JS Error instances from WASM, catches in-place mutation, and fixes UTF-16 copy overlap", async () => {
+    // Carbon H-1: WASM errors must be Error instances with .message
+    let caught: unknown;
+    try {
+      parseTimeline("Built Python", "not-a-date");
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message.length).toBeGreaterThan(0);
+
+    // Carbon H-2 / Astra M2: mutating extracted array in place must not silently score original PreparedJob
+    const job = "Requirements:\n- Experience with Python\n- Experience with Redis";
+    const resume = "Experience:\n- Built Python and Redis services in production (2020 - Present).";
+    const reader = new MockReader(tokenizer);
+    const extracted = await extractJobRequirements(job, reader, tokenizer);
+    extracted.pop();
+    const ats = await createLocalATS({ backend: reader, jdOnlyBioPass: true });
+    try {
+      const report = await ats.audit({
+        resume,
+        jobDescription: job,
+        evaluationDate: "2026-12-18",
+        preExtractedRequirements: extracted,
+      });
+      expect(report.findings).toHaveLength(1);
+      expect(report.documentDiagnostics.warnings).toContain("caller_supplied_requirements");
+      expect(report.documentDiagnostics.coverageComplete).toBe(false);
+    } finally {
+      extracted.preparedJob?.dispose();
+      await ats.dispose();
+    }
+
+    // Astra M6: emoji surrogate pair UTF-16 offsets in standalone flaggedCopyHasIndependentEvidence
+    const quote = "😀 one two three COPY";
+    const copyStart = quote.indexOf("COPY");
+    expect(flaggedCopyHasIndependentEvidence(
+      [{ quote, charStart: 0, charEnd: quote.length }],
+      [{ quote: "COPY", charStart: copyStart, charEnd: quote.length }],
+    )).toBe(false);
+
+    // Astra M8 / M9: >256 requirements in preview throws LocalAtsLimitError
+    const hugeJd = "Requirements:\n" + Array.from({ length: 260 }, (_, i) => `- Build service module ${i} with Python`).join("\n");
+    expect(() => auditPreview({ resume, jobDescription: hugeJd, evaluationDate: "2026-12-18" }))
+      .toThrow(LocalAtsLimitError);
+
+    // Astra H5 & H6: runReader rejects transposed support dims and missing mandatory null slot
+    const fakeOrt = {
+      Tensor: class {
+        constructor(public type: string, public data: ArrayLike<number | bigint>, public dims: number[]) {}
+      },
+      InferenceSession: { create: async () => { throw new Error("unused"); } },
+    };
+    const transposedSession = {
+      async run() {
+        return {
+          req_bio_logits: { data: new Float32Array(8 * 5), dims: [1, 8, 5] },
+          support_logits: { data: new Float32Array(2 * 4), dims: [4, 2] },
+          evidence_logits: { data: new Float32Array(2 * 8), dims: [2, 8] },
+        };
+      },
+      async release() {},
+    };
+    await expect(runReader(fakeOrt as never, transposedSession as never, {
+      inputIds: [1, 3, 3, 2, 3, 3, 3, 2],
+      resumeStart: 4,
+      membership: [[0, 1, 0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0]],
+    }, true, false)).rejects.toThrow("Unexpected ONNX output dimensions");
+
+    const missingNullSession = {
+      async run() {
+        return {
+          req_bio_logits: { data: new Float32Array(8 * 5), dims: [1, 8, 5] },
+          support_logits: { data: new Float32Array(2 * 4), dims: [2, 4] },
+          evidence_logits: { data: new Float32Array(2 * 8), dims: [2, 8] },
+        };
+      },
+      async release() {},
+    };
+    await expect(runReader(fakeOrt as never, missingNullSession as never, {
+      inputIds: [1, 3, 3, 2, 3, 3, 3, 2],
+      resumeStart: 4,
+      membership: [[0, 1, 0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0]],
+    }, true, true)).rejects.toThrow("ONNX model omitted required null evidence signal");
   });
 });

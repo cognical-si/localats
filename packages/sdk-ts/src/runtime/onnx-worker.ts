@@ -114,8 +114,16 @@ export function openBrowserWorker(openOptions: WorkerOpenOptions = {}): BrowserW
     },
     async audit({ signal, sessionIdentity, ...input }) {
       if (loadId === undefined) throw new Error("Load the LocalATS reader first");
+      if (input.preparedJob !== undefined) {
+        throw new Error("PreparedJob handles cannot be transferred across browser Web Worker boundaries; omit preparedJob to use worker-local JD caching");
+      }
+      const wireInput: Omit<AuditInput, "signal"> = {
+        ...input,
+        ...(input.preExtractedRequirements ? { preExtractedRequirements: [...input.preExtractedRequirements] } : {}),
+        ...(input.requirements ? { requirements: [...input.requirements] } : {}),
+      };
       return await call({ id: nextId++, action: "audit", loadId,
-        identity: sessionIdentity ?? confirmedIdentity, input }, signal) as AuditReportV1;
+        identity: sessionIdentity ?? confirmedIdentity, input: wireInput }, signal) as AuditReportV1;
     },
     async dispose() { stop(new DOMException("LocalATS worker disposed", "AbortError")); },
   };

@@ -3,7 +3,56 @@ from pathlib import Path
 
 from ..types import ReaderOutput
 from .pack import manifest_jd_only_bio, read_manifest, read_pack, read_verified_bytes, model_info
-from ..router import LOCALATS_V1_EXECUTION_PROFILE
+from ..router import DEFAULT_PACK_CATALOG, LOCALATS_V1_EXECUTION_PROFILE, V2_PACK_CATALOG
+
+
+def _verify_known_catalog_pin(manifest):
+    for catalog in (V2_PACK_CATALOG, DEFAULT_PACK_CATALOG):
+        for entry in catalog:
+            if (entry.get("status") == "available"
+                    and entry.get("id") == manifest.get("id")
+                    and entry.get("version") == manifest.get("version")):
+                pinned = entry["manifest"]
+                if (manifest.get("sha256") != pinned["sha256"]
+                        or manifest.get("bytes") != pinned["bytes"]
+                        or manifest.get("filename") != pinned["filename"]
+                        or (pinned.get("tokenizerSha256") is not None
+                            and manifest.get("tokenizerSha256") != pinned["tokenizerSha256"])):
+                    raise ValueError(f"Manifest for known model {manifest.get('id')}@{manifest.get('version')} does not match pinned catalog digest")
+                return
+
+
+def _check_matrix_shape(tensor, height, width, name, *, allow_batch_1=True):
+    shape = getattr(tensor, "shape", None)
+    if shape is not None:
+        dims = tuple(int(d) for d in shape)
+        valid_2d = dims == (height, width)
+        valid_3d = allow_batch_1 and dims == (1, height, width)
+        if not (valid_2d or valid_3d):
+            raise ValueError(f"Unexpected ONNX {name} dimensions")
+    nested = _nested_list(tensor)
+    if allow_batch_1 and isinstance(nested, list) and len(nested) == 1 and isinstance(nested[0], list) and (
+        not nested[0] or isinstance(nested[0][0], list)
+    ):
+        nested = nested[0]
+    if not isinstance(nested, list) or len(nested) != height:
+        raise ValueError(f"Unexpected ONNX {name} dimensions")
+    for row in nested:
+        if not isinstance(row, list) or len(row) != width:
+            raise ValueError(f"Unexpected ONNX {name} dimensions")
+    return nested
+
+
+def _check_vector_shape(tensor, length, name):
+    shape = getattr(tensor, "shape", None)
+    if shape is not None:
+        dims = tuple(int(d) for d in shape)
+        if dims not in ((length,), (1, length), (length, 1)):
+            raise ValueError(f"Unexpected ONNX {name} dimensions")
+    parsed = _flat_values(tensor)
+    if len(parsed) != length:
+        raise ValueError(f"Unexpected ONNX {name} dimensions")
+    return parsed
 
 
 def _null_probability_for_row(row, resume_start, input_length):
@@ -76,6 +125,8 @@ class OnnxBackend:
             return
         directory = self.path if self.path.is_dir() else self.path.parent
         manifest = read_manifest(directory, self.manifest_source)
+        if self.manifest_source is None:
+            _verify_known_catalog_pin(manifest)
         self.manifest, self.tokenizer = read_pack(
             directory, manifest, self.tokenizer_path or directory / "tokenizer.json", tokenizer_bytes=self._tokenizer_bytes)
         if not self.manifest["filename"].endswith(".onnx"):
@@ -119,29 +170,44 @@ class OnnxBackend:
             results = raw
         else:
             results = dict(zip(output_names, raw))
-        bio = _nested_list(results["req_bio_logits"])[0]
+        bio = _check_matrix_shape(results["req_bio_logits"], length, 5, "req_bio_logits")
         if placeholder:
             return ReaderOutput(bio, [], [])
-        support = _nested_list(results["support_logits"])
-        evidence = _nested_list(results["evidence_logits"])
+        r = len(membership)
+        support = _check_matrix_shape(results["support_logits"], r, 4, "support_logits")
+        raw_ev = results["evidence_logits"]
+        ev_shape = getattr(raw_ev, "shape", None)
+        ev_nested = _nested_list(raw_ev)
+        if isinstance(ev_nested, list) and len(ev_nested) == 1 and isinstance(ev_nested[0], list) and (
+            not ev_nested[0] or isinstance(ev_nested[0][0], list)
+        ):
+            ev_nested = ev_nested[0]
+        if not isinstance(ev_nested, list) or len(ev_nested) != r:
+            raise ValueError("Unexpected ONNX evidence_logits dimensions")
+        ev_width = len(ev_nested[0]) if r > 0 and isinstance(ev_nested[0], list) else 0
+        if ev_width not in (length, length + 1) or any(not isinstance(row, list) or len(row) != ev_width for row in ev_nested):
+            raise ValueError("Unexpected ONNX evidence_logits dimensions")
+        if ev_shape is not None and tuple(int(d) for d in ev_shape) not in ((r, ev_width), (1, r, ev_width)):
+            raise ValueError("Unexpected ONNX evidence_logits dimensions")
+        evidence = ev_nested
         null_probability = None
-        if evidence and all(len(row) == length + 1 for row in evidence):
+        if ev_width == length + 1:
             null_probability = [_null_probability_for_row(row, start, length) for row in evidence]
         elif "null_evidence_prob" in results:
-            parsed = _flat_values(results["null_evidence_prob"])
-            if len(parsed) != len(membership):
-                raise ValueError("Unexpected ONNX null_evidence_prob dimensions")
+            parsed = _check_vector_shape(results["null_evidence_prob"], r, "null_evidence_prob")
             if not all(isfinite(value) and 0.0 <= value <= 1.0 for value in parsed):
                 raise ValueError("ONNX returned invalid null evidence probability")
             null_probability = parsed
         null_logits = None
         if "evidence_null_logits" in results:
-            parsed = _flat_values(results["evidence_null_logits"])
-            if len(parsed) != len(membership):
-                raise ValueError("Unexpected ONNX evidence_null_logits dimensions")
+            parsed = _check_vector_shape(results["evidence_null_logits"], r, "evidence_null_logits")
             if not all(map(isfinite, parsed)):
                 raise ValueError("ONNX returned non-finite logits")
             null_logits = parsed
+        manifest = getattr(self, "manifest", None)
+        if isinstance(manifest, dict) and manifest.get("includeNullSlot") is True:
+            if null_probability is None and null_logits is None:
+                raise ValueError("ONNX model omitted required null evidence signal")
         return ReaderOutput(bio, support, evidence,
                             null_evidence_prob=null_probability,
                             evidence_null_logits=null_logits)

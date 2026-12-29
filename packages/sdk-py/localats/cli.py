@@ -144,15 +144,8 @@ def _pack_directory(root, location, pack):
     except FileNotFoundError:
         return None
 
-    if location == "custom":
-        try:
-            manifest_record = read_pack_record(directory / "model_manifest.json")
-            if isinstance(manifest_record, dict) and manifest_record.get("id") and manifest_record.get("id") != pack["id"]:
-                return None
-        except FileNotFoundError:
-            pass
-
     present = 0
+    manifest_present = False
     for name in names:
         try:
             info = (directory / name).lstat()
@@ -161,8 +154,21 @@ def _pack_directory(root, location, pack):
         if not S_ISREG(info.st_mode):
             raise ValueError("Invalid model pack file")
         present += 1
-    if location == "custom" and not present:
-        return None
+        if name == "model_manifest.json":
+            manifest_present = True
+    if location == "custom":
+        if not present:
+            return None
+        if manifest_present:
+            manifest_record = read_pack_record(directory / "model_manifest.json")
+            found_id = manifest_record.get("id") if isinstance(manifest_record, dict) else None
+            if not isinstance(found_id, str):
+                raise ValueError("Invalid model manifest")
+            if found_id != pack["id"]:
+                known_ids = {entry.get("id") for entry in DEFAULT_PACK_CATALOG}
+                if found_id in known_ids:
+                    return None
+                raise ValueError("Unknown model identifier in model_manifest.json")
     if present != len(names):
         raise ValueError("Incomplete model pack")
 
@@ -305,8 +311,12 @@ def main(argv=None) -> int:
         failure = error
     except KeyboardInterrupt:
         failure = _CliError("CANCELLED", "The operation was cancelled.")
-    except Exception:
-        failure = _CliError("PARSE_FAILED", "The operation could not be completed.")
+    except Exception as error:
+        from . import _localats_core as _core
+        if isinstance(error, _core.LimitExceededError):
+            failure = _CliError("FILE_LIMIT_EXCEEDED", "The file exceeds the permitted limit.")
+        else:
+            failure = _CliError("PARSE_FAILED", "The operation could not be completed.")
     _render(failure.to_dict(), as_json)
     return 1
 

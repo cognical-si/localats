@@ -21,11 +21,49 @@ const preparedJobRegistry = typeof FinalizationRegistry !== "undefined"
   })
   : undefined;
 
+const LIMIT_EXCEEDED_PREFIX = "[LOCALATS_LIMIT_EXCEEDED] ";
+
+export class LocalAtsLimitError extends Error {
+  readonly code = "FILE_LIMIT_EXCEEDED" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "LocalAtsLimitError";
+  }
+}
+
+function rethrowCoreError(error: unknown): never {
+  if (error instanceof Error && error.message.startsWith(LIMIT_EXCEEDED_PREFIX)) {
+    throw new LocalAtsLimitError(error.message.slice(LIMIT_EXCEEDED_PREFIX.length));
+  }
+  throw error;
+}
+
+function requirementsMatch(a: readonly Requirement[], b: readonly Requirement[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y || x.reqId !== y.reqId || x.quote !== y.quote ||
+        x.charStart !== y.charStart || x.charEnd !== y.charEnd || x.necessity !== y.necessity ||
+        x.subSkills.length !== y.subSkills.length) {
+      return false;
+    }
+    for (let j = 0; j < x.subSkills.length; j++) {
+      if (x.subSkills[j]?.id !== y.subSkills[j]?.id || x.subSkills[j]?.label !== y.subSkills[j]?.label) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 class WasmPreparedJobHandle implements PreparedJob {
   private inner: WasmPreparedJob | undefined;
   readonly normalizedJdSha256: string;
   readonly modelId: string;
   readonly modelSha256: string;
+  readonly tokenizerSha256: string;
+  readonly extractionMaxTokens: number;
   readonly requirements: Requirement[];
   readonly diagnostics: JobExtractionDiagnostics;
 
@@ -35,6 +73,8 @@ class WasmPreparedJobHandle implements PreparedJob {
     this.normalizedJdSha256 = handle.normalized_jd_sha256();
     this.modelId = handle.model_id();
     this.modelSha256 = handle.model_sha256();
+    this.tokenizerSha256 = handle.tokenizer_sha256();
+    this.extractionMaxTokens = handle.extraction_max_tokens();
     this.requirements = JSON.parse(handle.requirements_json()) as Requirement[];
     this.diagnostics = JSON.parse(handle.diagnostics_json()) as JobExtractionDiagnostics;
   }
@@ -203,18 +243,28 @@ export async function extractJobRequirements(
 ): Promise<ExtractedJobRequirements> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const session = new wasm.WasmExtractJobSession(
-    tokenizer[WASM_TOKENIZER](),
-    backend.maxTokens,
-    JSON.stringify(backend.getInfo()),
-    jobInput,
-  );
+  let session: InstanceType<typeof wasm.WasmExtractJobSession>;
+  try {
+    session = new wasm.WasmExtractJobSession(
+      tokenizer[WASM_TOKENIZER](),
+      backend.maxTokens,
+      JSON.stringify(backend.getInfo()),
+      jobInput,
+    );
+  } catch (error) {
+    rethrowCoreError(error);
+  }
   const onAbort = () => session.cancel();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     for (;;) {
       signal?.throwIfAborted();
-      const step = JSON.parse(session.next_step_json()) as ReaderRequestStep | { kind: "complete" };
+      let step: ReaderRequestStep | { kind: "complete" };
+      try {
+        step = JSON.parse(session.next_step_json()) as ReaderRequestStep | { kind: "complete" };
+      } catch (error) {
+        rethrowCoreError(error);
+      }
       if (step.kind === "complete") {
         const prepared = new WasmPreparedJobHandle(session.take_prepared_job());
         const result = prepared.requirements.slice() as ExtractedJobRequirements;
@@ -230,17 +280,21 @@ export async function extractJobRequirements(
       const output = await backend.score(request, signal);
       signal?.throwIfAborted();
       const packed = packReaderOutput(request, output);
-      session.submit(
-        step.requestId,
-        packed.bioFlat,
-        packed.seqLen,
-        packed.supportFlat,
-        packed.nReqs,
-        packed.evidenceFlat,
-        packed.evidenceCols,
-        packed.nullProb,
-        packed.nullLogit,
-      );
+      try {
+        session.submit(
+          step.requestId,
+          packed.bioFlat,
+          packed.seqLen,
+          packed.supportFlat,
+          packed.nReqs,
+          packed.evidenceFlat,
+          packed.evidenceCols,
+          packed.nullProb,
+          packed.nullLogit,
+        );
+      } catch (error) {
+        rethrowCoreError(error);
+      }
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
@@ -274,8 +328,12 @@ export async function audit(
   }
 
   const provided = input.preExtractedRequirements ?? input.requirements;
-  const embeddedPrepared = provided && "preparedJob" in provided
+  const embeddedCandidate = provided && "preparedJob" in provided
     ? (provided as ExtractedJobRequirements).preparedJob
+    : undefined;
+  const embeddedPrepared = embeddedCandidate && provided &&
+      requirementsMatch(provided, embeddedCandidate.requirements)
+    ? embeddedCandidate
     : undefined;
   const boundPrepared = input.preparedJob ?? embeddedPrepared;
   const wasmPrepared = boundPrepared ? getWasmPreparedJob(boundPrepared) : undefined;
@@ -301,49 +359,63 @@ export async function audit(
     ...(document.uncertainLayout !== undefined ? { uncertainLayoutOverride: document.uncertainLayout } : {}),
   };
 
-  const session = wasmPrepared
-    ? wasm.WasmAuditSession.start_with_prepared_job(
-      backend.tokenizer[WASM_TOKENIZER](),
-      JSON.stringify(config),
-      document.text,
-      input.jobDescription,
-      evaluationDate,
-      wasmPrepared,
-    )
-    : new wasm.WasmAuditSession(
-      backend.tokenizer[WASM_TOKENIZER](),
-      JSON.stringify(config),
-      document.text,
-      input.jobDescription,
-      evaluationDate,
-      preExtractedJson,
-    );
+  let session: InstanceType<typeof wasm.WasmAuditSession>;
+  try {
+    session = wasmPrepared
+      ? wasm.WasmAuditSession.start_with_prepared_job(
+        backend.tokenizer[WASM_TOKENIZER](),
+        JSON.stringify(config),
+        document.text,
+        input.jobDescription,
+        evaluationDate,
+        wasmPrepared,
+      )
+      : new wasm.WasmAuditSession(
+        backend.tokenizer[WASM_TOKENIZER](),
+        JSON.stringify(config),
+        document.text,
+        input.jobDescription,
+        evaluationDate,
+        preExtractedJson,
+      );
+  } catch (error) {
+    rethrowCoreError(error);
+  }
 
   const onAbort = () => session.cancel();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     for (;;) {
       signal?.throwIfAborted();
-      const step = JSON.parse(session.next_step_json()) as
-        | ReaderRequestStep
-        | { kind: "complete"; report: AuditReportV1 };
+      let step: ReaderRequestStep | { kind: "complete"; report: AuditReportV1 };
+      try {
+        step = JSON.parse(session.next_step_json()) as
+          | ReaderRequestStep
+          | { kind: "complete"; report: AuditReportV1 };
+      } catch (error) {
+        rethrowCoreError(error);
+      }
       if (step.kind === "complete") return step.report;
       const request = buildReaderInput(step, session.take_input_ids(), session.take_membership_f32());
       signal?.throwIfAborted();
       const output = await backend.score(request, signal);
       signal?.throwIfAborted();
       const packed = packReaderOutput(request, output);
-      session.submit(
-        step.requestId,
-        packed.bioFlat,
-        packed.seqLen,
-        packed.supportFlat,
-        packed.nReqs,
-        packed.evidenceFlat,
-        packed.evidenceCols,
-        packed.nullProb,
-        packed.nullLogit,
-      );
+      try {
+        session.submit(
+          step.requestId,
+          packed.bioFlat,
+          packed.seqLen,
+          packed.supportFlat,
+          packed.nReqs,
+          packed.evidenceFlat,
+          packed.evidenceCols,
+          packed.nullProb,
+          packed.nullLogit,
+        );
+      } catch (error) {
+        rethrowCoreError(error);
+      }
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
@@ -376,9 +448,13 @@ export function auditPreview(input: PreviewAuditInput): PreviewReport {
       warnings: input.resume.warnings ?? [],
     });
   const uncertain = typeof input.resume === "string" ? undefined : input.resume.uncertainLayout;
-  return JSON.parse(
-    wasm.audit_preview_json(resumeText, input.jobDescription, input.evaluationDate, meta, uncertain),
-  ) as PreviewReport;
+  try {
+    return JSON.parse(
+      wasm.audit_preview_json(resumeText, input.jobDescription, input.evaluationDate, meta, uncertain),
+    ) as PreviewReport;
+  } catch (error) {
+    rethrowCoreError(error);
+  }
 }
 
 /** Auditing alias matching the Python audit_resume entry point. */

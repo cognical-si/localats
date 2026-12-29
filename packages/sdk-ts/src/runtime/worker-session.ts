@@ -1,5 +1,7 @@
 import { executionProfileId, LOCALATS_V1_EXECUTION_PROFILE as qualified } from "../catalog/default-catalog.js";
-import type { AuditInput, LocalATS, SessionIdentity } from "../types.js";
+import { extractJobRequirements } from "../inference/pipeline.js";
+import { normalizeText } from "../ingest/normalize.js";
+import type { AuditInput, LocalATS, ModelManifest, PreparedJob, SessionIdentity } from "../types.js";
 import type { ReaderBackend } from "./backend.js";
 import { createWithBackend } from "./client.js";
 import { createBrowserBackend, prepareBrowserPack } from "./onnx-browser.js";
@@ -20,13 +22,27 @@ function identityFor(pack: LoadedPack, options: WorkerOptions, runtime: string):
   return { modelId: pack.manifest.id, modelVersion: pack.manifest.version, modelSha256: pack.manifest.sha256,
     tokenizerSha256: pack.tokenizerSha256, executionProfileId: executionProfileId(max, window, overlap, policy, pack.manifest.version), runtime };
 }
+function inferenceFingerprint(manifest: ModelManifest, options: WorkerOptions): string {
+  const effectiveJdOnly = options.jdOnlyBioPass ?? (manifest.jdOnlyBio === true || manifest.jdOnlyBioPass === true);
+  return JSON.stringify({
+    jdOnlyBio: effectiveJdOnly,
+    includeNullSlot: manifest.includeNullSlot === true,
+    supportHeadType: manifest.supportHeadType ?? "flat",
+    calibration: manifest.calibration,
+  });
+}
+
 interface Resident {
   sdk: LocalATS;
+  backend: WorkerBackend;
   identity: SessionIdentity;
   loadId: number;
   requestedRuntime: string;
   pdfWorkerUrl?: string;
   jdOnlyBioPass?: boolean;
+  inferenceConfig: string;
+  effectiveJdOnlyBio: boolean;
+  jdCache?: { key: string; preparedJob: PreparedJob };
 }
 export interface WorkerLoadResult { identity: SessionIdentity; persisted: boolean }
 interface WorkerBackend extends ReaderBackend {
@@ -61,8 +77,10 @@ export class WorkerSession {
       const { pack, wasm } = await this.prepare(options.model, options, progress, signal);
       signal.throwIfAborted();
       const previous = this.resident;
+      const nextInferenceConfig = inferenceFingerprint(pack.manifest, options);
       if (previous?.requestedRuntime === requestedRuntime && previous.pdfWorkerUrl === options.pdfWorkerUrl
         && previous.jdOnlyBioPass === options.jdOnlyBioPass
+        && previous.inferenceConfig === nextInferenceConfig
         && sameSessionIdentity(previous.identity, identityFor(pack, options, previous.identity.runtime))) {
         previous.loadId = loadId;
         return { identity: previous.identity, persisted: pack.persisted };
@@ -86,8 +104,11 @@ export class WorkerSession {
           backend.windowOverlapTokens ?? qualified.windowOverlapTokens, options.policy ?? qualified.policy, pack.manifest.version);
         const identity = backend.getSessionIdentity(actualProfileId);
         if (!sameSessionIdentity(expected, identity)) throw new Error("Browser model session identity mismatch");
-        this.resident = { sdk, identity, loadId, requestedRuntime, pdfWorkerUrl: options.pdfWorkerUrl,
-          jdOnlyBioPass: options.jdOnlyBioPass };
+        const effectiveJdOnlyBio = options.jdOnlyBioPass ?? (pack.manifest.jdOnlyBio === true || pack.manifest.jdOnlyBioPass === true);
+        this.resident = {
+          sdk, backend, identity, loadId, requestedRuntime, pdfWorkerUrl: options.pdfWorkerUrl,
+          jdOnlyBioPass: options.jdOnlyBioPass, inferenceConfig: nextInferenceConfig, effectiveJdOnlyBio,
+        };
         return { identity, persisted: backend.persisted };
       } catch (error) {
         await this.release(sdk);
@@ -103,7 +124,25 @@ export class WorkerSession {
       if (!resident || resident.loadId !== loadId || identity && !sameSessionIdentity(resident.identity, identity)) {
         throw new Error("Requested model session is unavailable");
       }
-      return resident.sdk.audit(input);
+      let effectiveInput = input;
+      if (resident.effectiveJdOnlyBio && input.jdOnlyBioPass !== false && input.preparedJob === undefined
+        && input.preExtractedRequirements === undefined && input.requirements === undefined
+        && typeof resident.backend.tokenizer !== "undefined") {
+        const normalizedJob = normalizeText(input.jobDescription);
+        if (resident.jdCache?.key !== normalizedJob) {
+          const extracted = await extractJobRequirements(normalizedJob, resident.backend, resident.backend.tokenizer, {
+            signal: input.signal,
+          });
+          if (extracted.preparedJob) {
+            resident.jdCache?.preparedJob.dispose();
+            resident.jdCache = { key: normalizedJob, preparedJob: extracted.preparedJob };
+          }
+        }
+        if (resident.jdCache?.key === normalizedJob) {
+          effectiveInput = { ...input, preparedJob: resident.jdCache.preparedJob };
+        }
+      }
+      return resident.sdk.audit(effectiveInput);
     });
   }
 
@@ -117,6 +156,7 @@ export class WorkerSession {
   }
 
   private releaseResident() {
+    this.resident?.jdCache?.preparedJob.dispose();
     const sdk = this.resident?.sdk;
     this.resident = undefined;
     return this.release(sdk);

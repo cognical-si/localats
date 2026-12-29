@@ -11,7 +11,13 @@ const fixturePath = fileURLToPath(new URL("../../spec/conformance/multi_window_p
 const pythonSdk = fileURLToPath(new URL("../../sdk-py", import.meta.url));
 const localPython = fileURLToPath(new URL("../.cache/parity-venv/bin/python", import.meta.url));
 const python = process.env.LOCALATS_PARITY_PYTHON ?? (existsSync(localPython) ? localPython : "python3");
-const pythonReady = spawnSync(python, ["-c", "import onnxruntime; import numpy"], { stdio: "ignore" }).status === 0;
+const pythonInstalledCore = spawnSync(python, ["-c", "import onnxruntime, numpy, localats._localats_core"], { stdio: "ignore" }).status === 0;
+const pythonSourceCore = !pythonInstalledCore && spawnSync(
+  python,
+  ["-c", "import onnxruntime, numpy, localats._localats_core"],
+  { stdio: "ignore", env: { ...process.env, PYTHONPATH: pythonSdk } },
+).status === 0;
+const pythonReady = pythonInstalledCore || pythonSourceCore;
 
 type Probe = Record<"bio" | "support" | "evidence", string>;
 interface Report {
@@ -35,10 +41,13 @@ it.skipIf(!pythonReady && process.env.LOCALATS_PARITY_PYTHON === undefined)("mat
     const synthetic = packFixture("parity", "1.1.0", readerOnnx([7.75, 0.9, -0.5, -1.25]));
     await writeFlatPack(pack.path, synthetic);
     const options = { maxBuffer: 16 * 1024 * 1024, timeout: 20_000 };
+    const pyEnv = pythonInstalledCore
+      ? { ...process.env, PYTHONDONTWRITEBYTECODE: "1" }
+      : { ...process.env, PYTHONPATH: pythonSdk, PYTHONDONTWRITEBYTECODE: "1" };
     const [nodeRun, pythonRun] = await Promise.all([
       run(process.execPath, [fileURLToPath(new URL("./fixtures/parity-node.mjs", import.meta.url)), fixturePath, pack.path], options),
       run(python, [fileURLToPath(new URL("./fixtures/parity-python.py", import.meta.url)), fixturePath, pack.path], {
-        ...options, env: { ...process.env, PYTHONPATH: pythonSdk, PYTHONDONTWRITEBYTECODE: "1" },
+        ...options, env: pyEnv,
       }),
     ]);
     const node: Receipt = JSON.parse(nodeRun.stdout);

@@ -44,14 +44,18 @@ use localats::types::{
     PdfLayout, Policy, Probabilities, ReaderInput, ReaderOutput, RequirementSpec, SkillRef,
     SubSkillStatus, Timeline,
 };
+use pyo3::create_exception;
 use pyo3::exceptions::{PyInterruptedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use serde::{Deserialize, Serialize};
 
+create_exception!(_localats_core, LimitExceededError, PyRuntimeError);
+
 fn map_err(err: LocalAtsError) -> PyErr {
     match err {
         LocalAtsError::Cancelled => PyInterruptedError::new_err(err.to_string()),
+        LocalAtsError::LimitExceeded(msg) => LimitExceededError::new_err(msg),
         LocalAtsError::InvalidInput(_)
         | LocalAtsError::InvalidTokenizer(_)
         | LocalAtsError::InvalidManifest(_)
@@ -66,10 +70,12 @@ fn json_err(err: impl std::fmt::Display) -> PyErr {
 }
 
 fn unpack_f64_le(bytes: &[u8], expected_len: usize, label: &str) -> PyResult<Vec<f64>> {
-    if bytes.len() != expected_len * 8 {
+    let expected_bytes = expected_len.checked_mul(8).ok_or_else(|| {
+        PyValueError::new_err(format!("Overflow computing expected byte length for {label}"))
+    })?;
+    if bytes.len() != expected_bytes {
         return Err(PyValueError::new_err(format!(
-            "Invalid {label} byte length: expected {} bytes, got {}",
-            expected_len * 8,
+            "Invalid {label} byte length: expected {expected_bytes} bytes, got {}",
             bytes.len()
         )));
     }
@@ -78,6 +84,11 @@ fn unpack_f64_le(bytes: &[u8], expected_len: usize, label: &str) -> PyResult<Vec
         let v = f64::from_le_bytes([
             chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
         ]);
+        if !v.is_finite() {
+            return Err(PyValueError::new_err(format!(
+                "Non-finite floating-point value in {label}"
+            )));
+        }
         out.push(v);
     }
     Ok(out)
@@ -281,7 +292,10 @@ fn decode_bio_json(
 ) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
     let tokens = tokens_from_wire(wire_toks);
-    let bio_flat = unpack_f64_le(bio_bytes, seq_len * 5, "bio")?;
+    let bio_len = seq_len
+        .checked_mul(5)
+        .ok_or_else(|| PyValueError::new_err("Overflow computing BIO buffer length"))?;
+    let bio_flat = unpack_f64_le(bio_bytes, bio_len, "bio")?;
     let job_owned = job.to_string();
     let decoded: Vec<WireDecodedReq> = py
         .detach(move || {
@@ -1114,6 +1128,16 @@ impl PyPreparedJob {
         self.inner.model_sha256()
     }
 
+    #[getter]
+    fn tokenizer_sha256(&self) -> &str {
+        self.inner.tokenizer_sha256()
+    }
+
+    #[getter]
+    fn extraction_max_tokens(&self) -> usize {
+        self.inner.extraction_max_tokens()
+    }
+
     fn requirements_json(&self) -> PyResult<String> {
         serde_json::to_string(self.inner.requirements()).map_err(json_err)
     }
@@ -1172,6 +1196,31 @@ fn pack_reader_request_meta(
     .map_err(json_err)
 }
 
+/// Cooperative, thread-safe cancellation token observable by Rust sessions even while detached.
+#[pyclass(name = "CancellationToken")]
+#[derive(Clone)]
+pub struct PyCancellationToken {
+    inner: CancellationToken,
+}
+
+#[pymethods]
+impl PyCancellationToken {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: CancellationToken::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn unpack_reader_output(
     bio_bytes: &[u8],
@@ -1185,9 +1234,23 @@ fn unpack_reader_output(
     null_logit_bytes: Option<&[u8]>,
     null_logit_len: usize,
 ) -> PyResult<ReaderOutput> {
-    let bio_flat = unpack_f64_le(bio_bytes, seq_len * 5, "bio")?;
-    let support_flat = unpack_f64_le(support_bytes, n_reqs * 4, "support")?;
-    let evidence_flat = unpack_f64_le(evidence_bytes, n_reqs * evidence_cols, "evidence")?;
+    if n_reqs > localats::pipeline::MAX_REQUIREMENTS_PER_AUDIT + 1 {
+        return Err(LimitExceededError::new_err(
+            "Requirement count exceeds maximum audit limit",
+        ));
+    }
+    let bio_len = seq_len
+        .checked_mul(5)
+        .ok_or_else(|| PyValueError::new_err("Overflow computing BIO length"))?;
+    let support_len = n_reqs
+        .checked_mul(4)
+        .ok_or_else(|| PyValueError::new_err("Overflow computing support length"))?;
+    let evidence_len = n_reqs
+        .checked_mul(evidence_cols)
+        .ok_or_else(|| PyValueError::new_err("Overflow computing evidence length"))?;
+    let bio_flat = unpack_f64_le(bio_bytes, bio_len, "bio")?;
+    let support_flat = unpack_f64_le(support_bytes, support_len, "support")?;
+    let evidence_flat = unpack_f64_le(evidence_bytes, evidence_len, "evidence")?;
     let null_evidence_prob = match null_prob_bytes {
         Some(b) => Some(unpack_f64_le(b, null_prob_len, "null_prob")?),
         None => None,
@@ -1233,25 +1296,24 @@ pub struct PyExtractJobSession {
 #[pymethods]
 impl PyExtractJobSession {
     #[new]
+    #[pyo3(signature = (tokenizer, max_tokens, model_info_json, job_raw, cancellation=None))]
     fn start(
         py: Python<'_>,
         tokenizer: &PyTokenizer,
         max_tokens: usize,
         model_info_json: &str,
         job_raw: &str,
+        cancellation: Option<&PyCancellationToken>,
     ) -> PyResult<Self> {
         let info: ModelInfo = serde_json::from_str(model_info_json).map_err(json_err)?;
         let tok_ref = &tokenizer.inner;
         let job_owned = job_raw.to_string();
+        let cancel_tok = cancellation
+            .map(|c| c.inner.clone())
+            .unwrap_or_default();
         let inner = py
             .detach(|| {
-                ExtractJobSession::start(
-                    tok_ref,
-                    max_tokens,
-                    info,
-                    &job_owned,
-                    Some(CancellationToken::new()),
-                )
+                ExtractJobSession::start(tok_ref, max_tokens, info, &job_owned, Some(cancel_tok))
             })
             .map_err(map_err)?;
         Ok(Self {
@@ -1368,7 +1430,7 @@ pub struct PyAuditSession {
 impl PyAuditSession {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (tokenizer, config_json, resume_raw, job_raw, evaluation_date, prepared_job=None, pre_extracted_json=None))]
+    #[pyo3(signature = (tokenizer, config_json, resume_raw, job_raw, evaluation_date, prepared_job=None, pre_extracted_json=None, cancellation=None))]
     fn start(
         py: Python<'_>,
         tokenizer: &PyTokenizer,
@@ -1378,6 +1440,7 @@ impl PyAuditSession {
         evaluation_date: &str,
         prepared_job: Option<&PyPreparedJob>,
         pre_extracted_json: Option<&str>,
+        cancellation: Option<&PyCancellationToken>,
     ) -> PyResult<Self> {
         let cfg: WireAuditConfig = serde_json::from_str(config_json).map_err(json_err)?;
         let pre_extracted: Option<Vec<RequirementSpec>> = match pre_extracted_json {
@@ -1398,6 +1461,9 @@ impl PyAuditSession {
             }
             _ => None,
         };
+        let cancel_tok = cancellation
+            .map(|c| c.inner.clone())
+            .unwrap_or_default();
         let session_cfg = AuditSessionConfig {
             model_info: cfg.model_info,
             max_tokens: cfg.max_tokens,
@@ -1413,7 +1479,7 @@ impl PyAuditSession {
                 warnings: m.warnings,
             }),
             uncertain_layout_override: cfg.uncertain_layout_override,
-            cancellation: Some(CancellationToken::new()),
+            cancellation: Some(cancel_tok),
         };
         let tok_ref = &tokenizer.inner;
         let prep_ref = prepared_job.map(|p| &p.inner);
@@ -1555,6 +1621,8 @@ fn _localats_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(select_evidence_json, m)?)?;
     m.add_function(wrap_pyfunction!(merge_predictions_json, m)?)?;
     m.add_function(wrap_pyfunction!(audit_preview_json, m)?)?;
+    m.add("LimitExceededError", m.py().get_type::<LimitExceededError>())?;
+    m.add_class::<PyCancellationToken>()?;
     m.add_class::<PyTokenizer>()?;
     m.add_class::<PyPreparedJob>()?;
     m.add_class::<PyExtractJobSession>()?;

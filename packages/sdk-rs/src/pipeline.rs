@@ -102,6 +102,9 @@ pub struct JobBatch {
 }
 
 /// Diagnostics emitted by [`extract_job_requirements`].
+/// Canonical schema version for deterministic preview reports (distinct from neural `localats.audit.v1`).
+pub const PREVIEW_REPORT_SCHEMA_VERSION: &str = "localats.preview.v1";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractionDiagnostics {
     pub jd_tokens: usize,
@@ -114,13 +117,16 @@ pub struct ExtractionDiagnostics {
 ///
 /// Fields are private so callers cannot drop or alter extracted requirements after extraction;
 /// inspect them via read-only accessors. Bound to the normalized JD SHA-256, model identity,
-/// and exact ordered requirements digest so cached extractions cannot silently score a different
-/// job description or a partial subset with complete coverage.
+/// tokenizer fingerprint, effective extraction budget, and exact ordered requirements digest so
+/// cached extractions cannot silently score a different job description, tokenizer, budget, or
+/// partial subset with complete coverage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedJobRequirements {
     normalized_jd_sha256: String,
     model_id: String,
     model_sha256: String,
+    tokenizer_sha256: String,
+    extraction_max_tokens: usize,
     requirements: Vec<RequirementSpec>,
     requirements_sha256: String,
     diagnostics: ExtractionDiagnostics,
@@ -143,6 +149,18 @@ impl ExtractedJobRequirements {
     #[must_use]
     pub fn model_sha256(&self) -> &str {
         &self.model_sha256
+    }
+
+    /// Canonical SHA-256 fingerprint of the tokenizer used during extraction.
+    #[must_use]
+    pub fn tokenizer_sha256(&self) -> &str {
+        &self.tokenizer_sha256
+    }
+
+    /// Effective token budget (`max_tokens.min(7999)`) used during JD batching.
+    #[must_use]
+    pub const fn extraction_max_tokens(&self) -> usize {
+        self.extraction_max_tokens
     }
 
     /// Immutable slice of extracted, ordered job requirements.
@@ -702,7 +720,7 @@ fn wire_finding(finding: Finding, offsets: &[usize]) -> Finding {
     }
 }
 
-/// Next step emitted by [`ExtractJobSession::next`].
+/// Next step emitted by [`ExtractJobSession::next_step`].
 #[derive(Debug, Clone)]
 pub enum ExtractJobStep {
     ReaderRequest { request_id: u32, input: ReaderInput },
@@ -717,6 +735,8 @@ pub enum ExtractJobStep {
 pub struct ExtractJobSession {
     job: String,
     model_info: ModelInfo,
+    tokenizer_sha256: String,
+    extraction_max_tokens: usize,
     cls_id: u32,
     sep_id: u32,
     planned: PlannedJob,
@@ -749,6 +769,8 @@ impl ExtractJobSession {
         Ok(Self {
             job,
             model_info,
+            tokenizer_sha256: tokenizer.fingerprint_sha256().to_string(),
+            extraction_max_tokens: planned.budget,
             cls_id: tokenizer.cls_id,
             sep_id: tokenizer.sep_id,
             planned,
@@ -814,6 +836,8 @@ impl ExtractJobSession {
             normalized_jd_sha256: sha256_hex(self.job.as_bytes()),
             model_id: self.model_info.id.clone(),
             model_sha256: self.model_info.sha256.clone(),
+            tokenizer_sha256: self.tokenizer_sha256.clone(),
+            extraction_max_tokens: self.extraction_max_tokens,
             requirements: resolved,
             requirements_sha256,
             diagnostics,
@@ -862,7 +886,7 @@ pub struct AuditSessionConfig {
     pub cancellation: Option<CancellationToken>,
 }
 
-/// Next step emitted by [`AuditSession::next`].
+/// Next step emitted by [`AuditSession::next_step`].
 #[derive(Debug, Clone)]
 pub enum AuditStep {
     ReaderRequest { request_id: u32, input: ReaderInput },
@@ -972,14 +996,17 @@ impl AuditSession {
 
         if let Some(prepared) = prepared_job {
             let jd_hash = sha256_hex(job.as_bytes());
+            let effective_budget = config.max_tokens.min(7999);
             if prepared.normalized_jd_sha256 != jd_hash
                 || prepared.model_id != config.model_info.id
                 || prepared.model_sha256 != config.model_info.sha256
+                || prepared.tokenizer_sha256 != tokenizer.fingerprint_sha256()
+                || prepared.extraction_max_tokens != effective_budget
                 || prepared.diagnostics.resolved_requirements != prepared.requirements.len()
                 || prepared.requirements_sha256 != hash_requirement_specs(&prepared.requirements)
             {
                 return Err(LocalAtsError::InvalidInput(
-                    "Prepared job requirements do not match the current job description or model"
+                    "Prepared job requirements do not match the current job description, tokenizer, budget, or model"
                         .into(),
                 ));
             }
@@ -1025,6 +1052,11 @@ impl AuditSession {
             hidden_text_detected = meta.hidden_text_detected;
             warnings.extend(meta.warnings);
         }
+        if hidden_text_detected == Some(true)
+            && !warnings.iter().any(|w| w == "hidden_text_detected")
+        {
+            warnings.push("hidden_text_detected".to_string());
+        }
         if planned.jd_trimmed_from.is_some() {
             warnings.push("jd_trimmed".to_string());
         }
@@ -1069,7 +1101,13 @@ impl AuditSession {
         } else if session.planned.job_batches.len() == 1 {
             let initial = if session.independent_bio {
                 let batch_tokens = &session.planned.job_batches[0].tokens;
-                resolve_requirements(&session.job, &[])
+                let rule_resolved = resolve_requirements(&session.job, &[]);
+                if rule_resolved.len() > MAX_REQUIREMENTS_PER_AUDIT {
+                    return Err(LocalAtsError::LimitExceeded(
+                        "Requirement count exceeds maximum audit limit".into(),
+                    ));
+                }
+                rule_resolved
                     .into_iter()
                     .filter(|req| !membership_indexes(req, batch_tokens).is_empty())
                     .collect()
@@ -1865,6 +1903,11 @@ pub fn audit_preview(
     ));
     let timeline = parse_timeline(&text, evaluation_date, uncertain_layout)?;
     let requirements = resolve_requirements(&job, &[]);
+    if requirements.len() > MAX_REQUIREMENTS_PER_AUDIT {
+        return Err(LocalAtsError::LimitExceeded(
+            "Requirement count exceeds maximum audit limit".into(),
+        ));
+    }
 
     struct LineMeta<'a> {
         quote: &'a str,
@@ -1900,6 +1943,7 @@ pub fn audit_preview(
         check_cancelled(cancellation)?;
         let min_yrs = minimum_years(&req.quote);
         let skills = skill_guard(&req.quote, &text);
+        let skill_ids: Vec<String> = skills.sub_skills.iter().map(|s| s.id.clone()).collect();
         let relevant: Vec<&LineMeta<'_>> = lines
             .iter()
             .filter(|l| req.sub_skills.iter().any(|s| l.ids.contains(&s.id)))
@@ -1913,15 +1957,26 @@ pub fn audit_preview(
                     && (!req_practice || (ACTION_RE.is_match(l.quote) && PROD_RE.is_match(l.quote)))
             })
             .collect();
-        let duration = min_yrs.map(|required| DurationInfo {
-            years: timeline.career_years,
-            required,
-            timeline_confidence: timeline.confidence,
-        });
+        let work_timeline_lines: Vec<&LineMeta<'_>> = if min_yrs.is_some() {
+            lines
+                .iter()
+                .filter(|l| {
+                    timeline.intervals.iter().any(|iv| {
+                        iv.kind == IntervalKind::Work
+                            && iv.char_start >= l.char_start
+                            && iv.char_start < l.char_end
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut label = if !req.sub_skills.is_empty() {
-            let cap = skills.rules.iter().any(|r| r == "non_production_scope_cap");
+            let cap = skills.rules.iter().any(|r| {
+                r == "non_production_scope_cap" || r.starts_with("major_version_mismatch:")
+            });
             let all_work = skills.sub_skills.iter().all(|s| s.present_in_work);
-            let mut l = if all_work && !cap && !direct.is_empty() {
+            if all_work && !cap && !direct.is_empty() {
                 Label::Supported
             } else if !relevant.is_empty()
                 || skills.sub_skills.iter().any(|s| s.present_in_skills_only)
@@ -1929,30 +1984,16 @@ pub fn audit_preview(
                 Label::Partial
             } else {
                 Label::NotEvidenced
-            };
-            if let Some(ref d) = duration {
-                if l == Label::Supported
-                    && (timeline.confidence != TimelineConfidence::Complete || d.years < d.required)
-                {
-                    l = Label::Partial;
-                }
             }
-            l
-        } else if let Some(ref d) = duration {
-            if timeline
-                .intervals
-                .iter()
-                .any(|iv| iv.kind == IntervalKind::Work)
-            {
-                let production_ok = !req_practice
-                    || direct
-                        .iter()
-                        .any(|l| ACTION_RE.is_match(l.quote) && PROD_RE.is_match(l.quote));
-                if timeline.confidence == TimelineConfidence::Complete
-                    && d.years >= d.required
-                    && !direct.is_empty()
-                    && production_ok
-                {
+        } else if min_yrs.is_some() {
+            if !work_timeline_lines.is_empty() {
+                let prod_lines_ok = !req_practice
+                    || lines.iter().any(|l| {
+                        !WEAK_RE.is_match(l.quote)
+                            && ACTION_RE.is_match(l.quote)
+                            && PROD_RE.is_match(l.quote)
+                    });
+                if timeline.confidence == TimelineConfidence::Complete && prod_lines_ok {
                     Label::Supported
                 } else {
                     Label::Partial
@@ -1967,6 +2008,18 @@ pub fn audit_preview(
         } else {
             Label::NotEvidenced
         };
+        let tenure = tenure_guard(
+            label,
+            &req.quote,
+            &timeline,
+            &TenureContext {
+                resume: Some(&text),
+                required_skill_ids: Some(&skill_ids),
+                denied: !skills.denials.is_empty(),
+            },
+        );
+        label = tenure.label;
+        let duration = tenure.duration;
         if !skills.denials.is_empty() {
             label = Label::Contradicted;
         }
@@ -1989,24 +2042,10 @@ pub fn audit_preview(
         } else {
             let mut seen_lines = HashSet::new();
             let mut spans = Vec::new();
-            let timeline_lines: Vec<&LineMeta<'_>> = if duration.is_some() {
-                lines
-                    .iter()
-                    .filter(|l| {
-                        timeline.intervals.iter().any(|iv| {
-                            iv.kind == IntervalKind::Work
-                                && iv.char_start >= l.char_start
-                                && iv.char_start < l.char_end
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
             for l in direct
                 .into_iter()
-                .chain(relevant.into_iter())
-                .chain(timeline_lines.into_iter())
+                .chain(relevant)
+                .chain(work_timeline_lines)
             {
                 if spans.len() >= 3 {
                     break;
@@ -2126,7 +2165,7 @@ pub fn audit_preview(
         .collect();
 
     Ok(PreviewReport {
-        schema_version: AUDIT_REPORT_SCHEMA_VERSION.to_string(),
+        schema_version: PREVIEW_REPORT_SCHEMA_VERSION.to_string(),
         model: ModelInfo {
             id: "localats-v1-preview".to_string(),
             version: "1.1.0".to_string(),

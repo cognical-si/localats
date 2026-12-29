@@ -7321,3 +7321,206 @@ fn regression_suite_19_cred_alt_negation_compound_and_inventory_regressions() {
         "R21 repeated Java 17+ must stay linear, took {ver_elapsed:?}"
     );
 }
+
+#[test]
+fn regression_suite_20_unified_core_and_credential_prefix_regressions() {
+    use localats::pipeline::{
+        audit_preview, extract_job_requirements, AuditOptions, DocumentMetadata,
+        PREVIEW_REPORT_SCHEMA_VERSION,
+    };
+    use localats::types::{Calibration, ModelInfo, ReaderBackend, ReaderInput, ReaderOutput};
+    use localats::LocalAts;
+
+    struct MiniReader {
+        tokenizer: ByteLevelBpeTokenizer,
+        support_logits: [f64; 4],
+        max_tokens: usize,
+        calibration: Calibration,
+    }
+    impl MiniReader {
+        fn new(support_logits: [f64; 4]) -> Self {
+            let tokenizer = ByteLevelBpeTokenizer::from_json_value(&serde_json::json!({
+                "model": { "type": "BPE", "vocab": { "[CLS]": 1, "[SEP]": 2, "[UNK]": 3 }, "merges": [] }
+            }))
+            .unwrap();
+            Self {
+                tokenizer,
+                support_logits,
+                max_tokens: 4096,
+                calibration: Calibration {
+                    temperature: 1.0,
+                    class_bias: [0.0; 4],
+                },
+            }
+        }
+    }
+    impl ReaderBackend for MiniReader {
+        fn load(&mut self) -> localats::Result<()> {
+            Ok(())
+        }
+        fn dispose(&mut self) {}
+        fn tokenizer(&self) -> localats::Result<&ByteLevelBpeTokenizer> {
+            Ok(&self.tokenizer)
+        }
+        fn max_tokens(&self) -> usize {
+            self.max_tokens
+        }
+        fn calibration(&self) -> &Calibration {
+            &self.calibration
+        }
+        fn get_info(&self) -> localats::Result<ModelInfo> {
+            Ok(ModelInfo {
+                id: "localats-v2-mini".into(),
+                version: "2.0.0".into(),
+                backend: "mock".into(),
+                runtime: "test".into(),
+                sha256: "0".repeat(64),
+                fallback_reason: None,
+            })
+        }
+        fn score(&mut self, input: &ReaderInput) -> localats::Result<ReaderOutput> {
+            let n = input.input_ids.len();
+            let r = input.membership.len();
+            Ok(ReaderOutput {
+                bio: vec![[1.0, 0.0, 0.0, 0.0, 0.0]; n],
+                support: vec![self.support_logits; r],
+                evidence: vec![vec![0.0; n]; r],
+                null_evidence_prob: None,
+                evidence_null_logits: None,
+            })
+        }
+    }
+
+    // H7: Leading mandatory experience prefix before credential alternatives must NEVER be stripped
+    // or allow an explicit Python denial to be promoted to Supported.
+    let mut contradicted_client =
+        LocalAts::new(MiniReader::new([-4.0, -4.0, -4.0, 6.0]), Policy::Strict).unwrap();
+    let cv = "Experience\nEngineer at Acme, Jan 2020 - Dec 2025\nI have never used Python. Active CISSP.";
+    let rep = contradicted_client
+        .audit(
+            cv,
+            "Engineer\nRequired\n- Besides the mandatory 8 years of Python experience, CISSP or CISM is required.",
+            "2026-12-28",
+            AuditOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(rep.findings[0].label, Label::Contradicted);
+    assert_eq!(rep.score.match_score, 0);
+
+    // Benign audience preamble before credential OR-alternative still works.
+    let mut supported_client =
+        LocalAts::new(MiniReader::new([6.0, 0.0, -4.0, -4.0]), Policy::Strict).unwrap();
+    let benign_rep = supported_client
+        .audit(
+            "Experience\nEngineer at Acme, Jan 2020 - Dec 2025\nActive CISSP.",
+            "Engineer\nRequired\n- For software engineers, CISSP or CISM is required.",
+            "2026-12-28",
+            AuditOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(benign_rep.findings[0].label, Label::Supported);
+
+    // H8: PreparedJob binds tokenizer fingerprint AND effective extraction max_tokens budget.
+    let jd = "Required\n- Python experience\n- Rust experience";
+    let mut b_4096 = MiniReader::new([6.0, 0.0, -4.0, -4.0]);
+    b_4096.max_tokens = 4096;
+    let tok_fp = b_4096.tokenizer.fingerprint_sha256().to_string();
+    let prepared = extract_job_requirements(jd, &mut b_4096, None).unwrap();
+    assert_eq!(prepared.extraction_max_tokens(), 4096);
+    assert_eq!(prepared.tokenizer_sha256(), tok_fp);
+
+    let mut b_7999 = MiniReader::new([6.0, 0.0, -4.0, -4.0]);
+    b_7999.max_tokens = 7999;
+    let mut c_7999 = LocalAts::new(b_7999, Policy::Strict).unwrap();
+    let err_budget = c_7999
+        .audit(
+            "Experience\nEngineer, Jan 2020 - Dec 2025\nBuilt Python and Rust systems.",
+            jd,
+            "2026-12-28",
+            AuditOptions {
+                prepared_job: Some(&prepared),
+                ..AuditOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err_budget.to_string().contains("budget"));
+
+    let alt_tok = ByteLevelBpeTokenizer::from_json_value(&serde_json::json!({
+        "model": {
+            "type": "BPE",
+            "vocab": { "[CLS]": 1, "[SEP]": 2, "[UNK]": 3, "extra": 4 },
+            "merges": []
+        }
+    }))
+    .unwrap();
+    let mut b_alt_tok = MiniReader::new([6.0, 0.0, -4.0, -4.0]);
+    b_alt_tok.max_tokens = 4096;
+    b_alt_tok.tokenizer = alt_tok;
+    let mut c_alt_tok = LocalAts::new(b_alt_tok, Policy::Strict).unwrap();
+    assert!(c_alt_tok
+        .audit(
+            "Experience\nEngineer, Jan 2020 - Dec 2025\nBuilt Python and Rust systems.",
+            jd,
+            "2026-12-28",
+            AuditOptions {
+                prepared_job: Some(&prepared),
+                ..AuditOptions::default()
+            },
+        )
+        .is_err());
+
+    // M10 & M12: Preview enforces skill-specific tenure, major version mismatch, duration-only support,
+    // and emits the distinct `localats.preview.v1` schema discriminator.
+    let preview = audit_preview(
+        "Experience\nBackend Engineer, Jan 2020 - Dec 2022\nBuilt Python services in production.\nSystems Engineer, Jan 2023 - Dec 2025\nBuilt Rust and Java 8 services in production.",
+        "Required\n- 5 years of Python experience\n- Production experience with Java 17\n- 5 years of software engineering experience",
+        "2026-12-28",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(preview.schema_version, PREVIEW_REPORT_SCHEMA_VERSION);
+    let py_f = preview
+        .findings
+        .iter()
+        .find(|f| f.text.contains("Python"))
+        .unwrap();
+    assert_eq!(py_f.label, Label::Partial);
+    // M11: skill_tenure_shortfall reports qualifying skill years (~3.0), not total career years (6.0).
+    assert!(py_f.duration.as_ref().unwrap().years < 4.0);
+    let java_f = preview
+        .findings
+        .iter()
+        .find(|f| f.text.contains("Java 17"))
+        .unwrap();
+    assert_eq!(java_f.label, Label::Partial);
+    let dur_f = preview
+        .findings
+        .iter()
+        .find(|f| f.text.contains("software engineering"))
+        .unwrap();
+    assert_eq!(dur_f.label, Label::Supported);
+
+    // M13: Neural AuditSession emits `hidden_text_detected` warning when metadata flags hidden text.
+    let hidden_rep = supported_client
+        .audit(
+            "Experience\nEngineer, Jan 2020 - Dec 2025\nBuilt Python services.",
+            "Required\n- Python experience",
+            "2026-12-28",
+            AuditOptions {
+                document_metadata: Some(DocumentMetadata {
+                    pdf_layout: None,
+                    hidden_text_detected: Some(true),
+                    warnings: vec!["PDF contained hidden white text.".to_string()],
+                }),
+                ..AuditOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(hidden_rep
+        .document_diagnostics
+        .warnings
+        .iter()
+        .any(|w| w == "hidden_text_detected"));
+}

@@ -116,9 +116,55 @@ class TestUnifiedCoreParity(unittest.TestCase):
         job = "Requirements:\n- Production experience with Python\n- Active TS/SCI clearance"
         resume = "🚀 Experience:\n- Built and operated Python services in production (2021 - Present)."
         preview = audit_preview(resume, job, "2026-12-18")
+        self.assertEqual(preview["schemaVersion"], "localats.preview.v1")
         self.assertEqual(preview["model"]["backend"], "preview")
         py_finding = next(f for f in preview["findings"] if "Python" in f["text"])
         self.assertEqual(py_finding["label"], "supported")
+
+    def test_in_place_mutation_non_finite_bio_and_limit_exceeded(self):
+        from localats import _localats_core as _core
+        from localats.structure.jd_resolver import decode_bio
+        from localats.backends.onnx_backend import OnnxBackend
+        from localats.types import ReaderInput
+
+        tokenizer = ByteLevelBpeTokenizer(TOKENIZER_JSON)
+        reader = _MockReader(tokenizer)
+        job = "Requirements:\n- Experience with Python\n- Experience with Redis"
+        resume = "Experience:\n- Built Python and Redis services in production (2020 - Present)."
+        extracted = extract_job_requirements(job, reader, tokenizer)
+        extracted.pop()
+        self.assertIsNone(extracted.prepared_job)
+        with LocalATS(backend=reader, jd_only_bio_pass=True) as ats:
+            mutated = ats.audit(
+                resume=resume,
+                job_description=job,
+                evaluation_date="2026-12-18",
+                pre_extracted_requirements=extracted,
+            )
+            self.assertEqual(len(mutated.findings), 1)
+            self.assertIn("caller_supplied_requirements", mutated.document_diagnostics["warnings"])
+            self.assertFalse(mutated.document_diagnostics["coverageComplete"])
+
+        with self.assertRaises(ValueError):
+            decode_bio("Python", tokenizer.tokenize("Python"), [[float("nan"), 0.0, 0.0, 0.0, 0.0]])
+
+        huge_jd = "Requirements:\n" + "\n".join(f"- Build service module {i} with Python" for i in range(260))
+        with self.assertRaises(_core.LimitExceededError):
+            audit_preview(resume, huge_jd, "2026-12-18")
+
+        class _FakeSession:
+            def run(self, _names, _feeds):
+                return {
+                    "req_bio_logits": [[[1.0, 0.0, 0.0, 0.0, 0.0] for _ in range(8)]],
+                    "support_logits": [[8.0, 0.0, 0.0, 0.0]],
+                    "evidence_logits": [[0.0] * 8],
+                }
+
+        onnx_b = OnnxBackend("/tmp/unused")
+        onnx_b.session = _FakeSession()
+        onnx_b.manifest = {"includeNullSlot": True}
+        with self.assertRaisesRegex(ValueError, "omitted required null evidence signal"):
+            onnx_b.score(ReaderInput([1, 3, 3, 2, 3, 3, 3, 2], 4, [[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]))
 
 
 if __name__ == "__main__":

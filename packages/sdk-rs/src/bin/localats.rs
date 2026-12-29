@@ -354,14 +354,22 @@ fn pack_directory(
             return Ok(None);
         }
         if manifest_present {
-            if let Ok((mf, mm)) = pack_dir.open_child_nofollow("model_manifest.json") {
-                if let Ok(rec) = read_pack_record_file(mf, &mm) {
-                    if let Some(found_id) = rec.get("id").and_then(Value::as_str) {
-                        if found_id != pack.id {
-                            return Ok(None);
-                        }
-                    }
+            let (mf, mm) = pack_dir
+                .open_child_nofollow("model_manifest.json")
+                .map_err(|e| e.to_string())?;
+            let rec = read_pack_record_file(mf, &mm).map_err(|e| e.to_string())?;
+            let Some(found_id) = rec.get("id").and_then(Value::as_str) else {
+                return Err("Invalid model manifest".into());
+            };
+            if found_id != pack.id {
+                let is_known_other = default_pack_catalog().iter().any(|entry| match entry {
+                    PackDescriptor::Available(avail) => avail.id == found_id,
+                    PackDescriptor::Planned(planned) => planned.id == found_id,
+                });
+                if is_known_other {
+                    return Ok(None);
                 }
+                return Err("Unknown model identifier in model_manifest.json".into());
             }
         }
     }
@@ -1273,11 +1281,19 @@ fn main() -> ExitCode {
                     )
                 })?;
                 let Some((dir, held_pack_dir)) = directory else {
+                    let action = if pack.download_base_url.is_some() {
+                        Some(format!("Run: localats model install {}", pack.id))
+                    } else {
+                        Some(format!(
+                            "Provide a verified local directory for {} via --model-dir.",
+                            pack.id
+                        ))
+                    };
                     return Err(CliError {
                         code: "MODEL_NOT_INSTALLED".into(),
                         message: "A verified LocalATS model pack is required.".into(),
                         retryable: false,
-                        action: Some(format!("Run: localats model install {}", pack.id)),
+                        action,
                         routing: None,
                     });
                 };

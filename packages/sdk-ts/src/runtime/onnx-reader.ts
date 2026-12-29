@@ -4,7 +4,7 @@ import { ByteLevelBpeTokenizer } from "../tokenizer/bpe-tokenizer.js";
 import { loadPack } from "./pack-store.js";
 import type { LoadedPack, PackSource, Progress } from "./pack-store.js";
 
-type OrtTensor = { data: ArrayLike<number | bigint>; dispose?(): void };
+type OrtTensor = { data: ArrayLike<number | bigint>; dims?: readonly number[]; dispose?(): void };
 export interface OrtSession {
   run(feeds: Record<string, OrtTensor>, names?: string[]): Promise<Record<string, OrtTensor>>;
   release(): Promise<void>;
@@ -39,8 +39,25 @@ export function validateContextLimits(maxTokens: number, windowMaxTokens?: numbe
   }
 }
 
-function matrix(out: OrtTensor | undefined, height: number, width: number) {
-  if (out?.data.length !== height * width) throw new Error("Unexpected ONNX output dimensions");
+function checkMatrixDims(out: OrtTensor, height: number, width: number, allowBatch1 = true) {
+  if (!out.dims) return;
+  const dims = Array.from(out.dims, Number);
+  const valid2d = dims.length === 2 && dims[0] === height && dims[1] === width;
+  const valid3d = allowBatch1 && dims.length === 3 && dims[0] === 1 && dims[1] === height && dims[2] === width;
+  if (!valid2d && !valid3d) throw new Error("Unexpected ONNX output dimensions");
+}
+
+function checkVectorDims(out: OrtTensor, length: number, name: string) {
+  if (!out.dims) return;
+  const dims = Array.from(out.dims, Number);
+  const valid1d = dims.length === 1 && dims[0] === length;
+  const valid2d = dims.length === 2 && ((dims[0] === 1 && dims[1] === length) || (dims[0] === length && dims[1] === 1));
+  if (!valid1d && !valid2d) throw new Error(`Unexpected ONNX ${name} dimensions`);
+}
+
+function matrix(out: OrtTensor | undefined, height: number, width: number, allowBatch1 = true) {
+  if (!out || out.data.length !== height * width) throw new Error("Unexpected ONNX output dimensions");
+  checkMatrixDims(out, height, width, allowBatch1);
   const values = Array.from(out.data, Number);
   if (!values.every(Number.isFinite)) throw new Error("ONNX returned non-finite logits");
   return Array.from({ length: height }, (_, i) => values.slice(i * width, (i + 1) * width));
@@ -49,6 +66,7 @@ function matrix(out: OrtTensor | undefined, height: number, width: number) {
 function vector(out: OrtTensor | undefined, length: number, name: string): number[] | undefined {
   if (!out) return undefined;
   if (out.data.length !== length) throw new Error(`Unexpected ONNX ${name} dimensions`);
+  checkVectorDims(out, length, name);
   const values = Array.from(out.data, Number);
   if (!values.every(Number.isFinite)) throw new Error("ONNX returned non-finite logits");
   return values;
@@ -65,7 +83,13 @@ function nullProbabilityForRow(row: number[], resumeStart: number, inputLength: 
   return exps[exps.length - 1] / total;
 }
 
-export async function runReader(ort: Ort, session: OrtSession, request: ReaderInput, fetchPredictionHeads = true): Promise<ReaderOutput> {
+export async function runReader(
+  ort: Ort,
+  session: OrtSession,
+  request: ReaderInput,
+  fetchPredictionHeads = true,
+  requireNullSlot = false,
+): Promise<ReaderOutput> {
   const { inputIds, resumeStart, membership } = request;
   const n = inputIds.length;
   const r = membership.length;
@@ -108,6 +132,9 @@ export async function runReader(ort: Ort, session: OrtSession, request: ReaderIn
     }
     const nullEvidenceProbability = computedNullProbability ?? auxiliaryProbability;
     const evidenceNullLogits = vector(result.evidence_null_logits, r, "evidence_null_logits");
+    if (requireNullSlot && nullEvidenceProbability === undefined && evidenceNullLogits === undefined) {
+      throw new Error("ONNX model omitted required null evidence signal");
+    }
     return {
       bio, support, evidence,
       ...(nullEvidenceProbability ? { nullEvidenceProbability } : {}),
@@ -178,16 +205,21 @@ export class OnnxReader implements ReaderBackend {
     this.progress = undefined;
     this.model = { baseUrl: this.model.baseUrl, manifest };
     const tokenizer = new ByteLevelBpeTokenizer(tokenizerJson);
-    const active = await this.open(bytes, tokenizer, signal);
-    if (signal?.aborted) {
-      await active.session.release();
-      signal.throwIfAborted();
+    try {
+      const active = await this.open(bytes, tokenizer, signal);
+      if (signal?.aborted) {
+        await active.session.release();
+        signal.throwIfAborted();
+      }
+      this.active = active;
+      this.manifest = manifest;
+      this.parsedTokenizer = tokenizer;
+      this.tokenizerSha256 = tokenizerSha256;
+      this.isPersisted = persisted;
+    } catch (error) {
+      tokenizer.dispose();
+      throw error;
     }
-    this.active = active;
-    this.manifest = manifest;
-    this.parsedTokenizer = tokenizer;
-    this.tokenizerSha256 = tokenizerSha256;
-    this.isPersisted = persisted;
   }
 
   async score(input: ReaderInput, signal?: AbortSignal) {
@@ -196,7 +228,13 @@ export class OnnxReader implements ReaderBackend {
     if (!active) throw new Error("Load the LocalATS reader first");
     // The native ORT JS binding can associate subset fetches with the
     // graph's output order. Fetch every output on Node and read by name.
-    const result = await runReader(active.ort, active.session, input, active.runtime !== "node-cpu");
+    const result = await runReader(
+      active.ort,
+      active.session,
+      input,
+      active.runtime !== "node-cpu",
+      this.manifest?.includeNullSlot === true,
+    );
     signal?.throwIfAborted();
     return result;
   }
@@ -218,6 +256,7 @@ export class OnnxReader implements ReaderBackend {
   async dispose() {
     await this.loading?.catch(() => undefined);
     const active = this.active;
+    const tokenizer = this.parsedTokenizer;
     this.active = undefined;
     this.manifest = undefined;
     this.parsedTokenizer = undefined;
@@ -226,6 +265,10 @@ export class OnnxReader implements ReaderBackend {
     this.progress = undefined;
     this.model = { baseUrl: this.model.baseUrl, manifest: this.model.manifest };
     this.isPersisted = false;
-    await active?.session.release();
+    try {
+      await active?.session.release();
+    } finally {
+      tokenizer?.dispose();
+    }
   }
 }

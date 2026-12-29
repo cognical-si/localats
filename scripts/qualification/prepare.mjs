@@ -22,10 +22,17 @@ export async function sha256(path) {
   return digest.digest("hex");
 }
 
-export async function externalRoot(directory) {
+export async function externalRoot(directory, extraExcluded = []) {
   const path = await realpath(directory);
-  for (const base of [await realpath(repo), await realpath(join(repo, "../localats.com")).catch(() => null)]) {
-    if (base && (path === base || !relative(base, path).startsWith("../"))) throw new Error("Use an external qualification directory");
+  const bases = [await realpath(repo)];
+  for (const excluded of extraExcluded) {
+    const resolved = await realpath(excluded).catch(() => null);
+    if (resolved) bases.push(resolved);
+  }
+  for (const base of bases) {
+    if (path === base || !relative(base, path).startsWith("../")) {
+      throw new Error("Use an external qualification directory");
+    }
   }
   return path;
 }

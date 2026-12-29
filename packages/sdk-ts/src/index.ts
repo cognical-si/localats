@@ -13,7 +13,7 @@ export type * from "./runtime/backend.js";
 export type { PackSource, Progress } from "./runtime/pack-store.js";
 export { PackLoadError } from "./runtime/pack-store.js";
 export { ByteLevelBpeTokenizer } from "./tokenizer/bpe-tokenizer.js";
-export { audit, auditResume, extractJobRequirements, planJobBatches } from "./inference/pipeline.js";
+export { audit, auditResume, extractJobRequirements, LocalAtsLimitError, planJobBatches } from "./inference/pipeline.js";
 export { extractDocument } from "./ingest/index.js";
 export type { ExtractedDocument } from "./ingest/index.js";
 export { normalizeText, normalizeWithOffsets } from "./ingest/normalize.js";

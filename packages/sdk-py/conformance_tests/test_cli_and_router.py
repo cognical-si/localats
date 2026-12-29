@@ -58,7 +58,7 @@ class _SyntheticSession:
         if length > 4096:
             raise AssertionError("Input exceeds the qualified token profile")
         return (_Tensor([_Tensor([[1, 0, 0, 0, 0]] * length)]),
-                _Tensor([self.support] * count), _Tensor([[0] * length] * count))
+                _Tensor([self.support] * count), _Tensor([[0.0] * length + [-10.0]] * count))
 
 
 class TestLocalAtsCli(unittest.TestCase):

@@ -243,8 +243,11 @@ export class ModelPackStore {
           if (stat.size > METADATA_LIMIT) throw integrityError();
           const raw = await readBounded(handle, METADATA_LIMIT, "MODEL_INTEGRITY_FAILED");
           const parsed = JSON.parse(raw.toString("utf8")) as { id?: unknown };
-          if (typeof parsed?.id === "string" && parsed.id !== pack.id) {
-            throw new ToolError("MODEL_NOT_INSTALLED");
+          if (typeof parsed?.id !== "string") throw integrityError();
+          if (parsed.id !== pack.id) {
+            const knownOther = this.catalog.some((entry) => entry.id === parsed.id);
+            if (knownOther) throw new ToolError("MODEL_NOT_INSTALLED");
+            throw integrityError();
           }
         } finally {
           await handle.close();
@@ -328,6 +331,9 @@ export class ModelPackStore {
         // An incomplete version occupies its immutable name. Keeping it in
         // place avoids moving data that may need operator inspection.
         if (!(error instanceof ToolError) || error.code !== "MODEL_NOT_INSTALLED") throw error;
+      }
+      if (!pack.downloadBaseUrl && this.config.modelBaseUrl === "https://models.localats.com/") {
+        throw new ToolError("UNSUPPORTED_MODEL");
       }
       staging = await mkdtemp(join(parent, ".stage-"));
       for (const asset of assets(pack)) {

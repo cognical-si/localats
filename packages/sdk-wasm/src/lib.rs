@@ -4,6 +4,7 @@
 //! Large neural input/output tensors (`input_ids`, `membership`, `bio`, `support`, `evidence`)
 //! transfer directly as typed arrays rather than JSON.
 
+use localats::error::LocalAtsError;
 use localats::guardrails::copy_guard::{
     audit_copy, flagged_copy_has_independent_evidence, word_count, CopyFindingInput,
 };
@@ -46,7 +47,16 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 fn js_err(msg: impl std::fmt::Display) -> JsValue {
-    JsValue::from_str(&msg.to_string())
+    JsError::new(&msg.to_string()).into()
+}
+
+fn core_err(err: LocalAtsError) -> JsValue {
+    match err {
+        LocalAtsError::LimitExceeded(msg) => {
+            JsError::new(&format!("[LOCALATS_LIMIT_EXCEEDED] {msg}")).into()
+        }
+        other => JsError::new(&other.to_string()).into(),
+    }
 }
 
 fn map_evidence_to_utf16(spans: Vec<EvidenceSpan>, map: &OffsetMap) -> Vec<EvidenceSpan> {
@@ -135,8 +145,11 @@ struct WireToken {
 fn tokens_from_wire(wire: Vec<WireToken>, map: &OffsetMap) -> Result<Vec<Token>, JsValue> {
     wire.into_iter()
         .map(|t| {
-            let s = map.to_char_checked(t.char_start).map_err(js_err)?;
-            let e = map.to_char_checked(t.char_end).map_err(js_err)?;
+            let s = map.to_char_checked(t.char_start).map_err(core_err)?;
+            let e = map.to_char_checked(t.char_end).map_err(core_err)?;
+            if s > e {
+                return Err(js_err("Token span start must not exceed end"));
+            }
             Ok(Token::new(t.id, s, e))
         })
         .collect()
@@ -155,7 +168,7 @@ fn tokens_to_wire(tokens: Vec<Token>, text: &str, map: &OffsetMap) -> Vec<WireTo
         .into_iter()
         .map(|t| {
             let cs = t.start.min(chars.len());
-            let ce = t.end.min(chars.len());
+            let ce = t.end.min(chars.len()).max(cs);
             let tok_text = t
                 .synthetic_text
                 .unwrap_or_else(|| text[utf8_at[cs]..utf8_at[ce]].to_string());
@@ -667,19 +680,60 @@ pub fn flagged_copy_has_independent_evidence_json(
     copied_json: &str,
 ) -> Result<bool, JsValue> {
     let raw_spans: Vec<WireCopySpanRef> = serde_json::from_str(spans_json).map_err(js_err)?;
-    let spans: Vec<EvidenceSpan> = raw_spans
-        .into_iter()
-        .map(|s| EvidenceSpan {
-            quote: s.quote,
-            char_start: s.char_start,
-            char_end: s.char_end,
-            line_number: 1,
-            attention_mass: 0.0,
-            source: localats::types::EvidenceSource::Neural,
-        })
-        .collect();
     let copied: Vec<CopiedSpan> = serde_json::from_str(copied_json).map_err(js_err)?;
-    Ok(flagged_copy_has_independent_evidence(&spans, &copied))
+    for s in raw_spans {
+        if s.char_start > s.char_end {
+            return Err(js_err("Evidence span start must not exceed end"));
+        }
+        let qmap = OffsetMap::new(&s.quote);
+        let q_chars = s.quote.chars().count();
+        let q_utf16 = qmap.to_utf16(q_chars);
+        let span_scalar = EvidenceSpan {
+            quote: s.quote.clone(),
+            char_start: 0,
+            char_end: q_chars,
+            line_number: 1,
+            attention_mass: s.attention_mass,
+            source: localats::types::EvidenceSource::Neural,
+        };
+        let mut rel_copied: Vec<CopiedSpan> = Vec::new();
+        for c in &copied {
+            if c.char_start >= c.char_end {
+                continue;
+            }
+            let ov_s = c.char_start.max(s.char_start);
+            let ov_e = c.char_end.min(s.char_end);
+            if ov_s >= ov_e {
+                continue;
+            }
+            let rel_u16_s = (ov_s - s.char_start).min(q_utf16);
+            let rel_u16_e = (ov_e - s.char_start).min(q_utf16);
+            let scalar_s = match qmap.to_char_checked(rel_u16_s) {
+                Ok(v) => v,
+                Err(_) => qmap
+                    .to_char_checked(rel_u16_s.saturating_sub(1))
+                    .unwrap_or(0),
+            };
+            let scalar_e = match qmap.to_char_checked(rel_u16_e) {
+                Ok(v) => v,
+                Err(_) => qmap
+                    .to_char_checked((rel_u16_e + 1).min(q_utf16))
+                    .unwrap_or(q_chars),
+            };
+            if scalar_s < scalar_e {
+                rel_copied.push(CopiedSpan {
+                    quote: c.quote.clone(),
+                    char_start: scalar_s,
+                    char_end: scalar_e,
+                    kind: c.kind,
+                });
+            }
+        }
+        if flagged_copy_has_independent_evidence(&[span_scalar], &rel_copied) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[wasm_bindgen]
@@ -1051,7 +1105,7 @@ pub fn audit_preview_json(
         uncertain_layout_override,
         None,
     )
-    .map_err(js_err)?;
+    .map_err(core_err)?;
     serde_json::to_string(&report).map_err(js_err)
 }
 
@@ -1118,6 +1172,14 @@ impl WasmPreparedJob {
 
     pub fn model_sha256(&self) -> String {
         self.inner.model_sha256().to_string()
+    }
+
+    pub fn tokenizer_sha256(&self) -> String {
+        self.inner.tokenizer_sha256().to_string()
+    }
+
+    pub fn extraction_max_tokens(&self) -> usize {
+        self.inner.extraction_max_tokens()
     }
 
     pub fn requirements_json(&self) -> Result<String, JsValue> {
@@ -1197,14 +1259,31 @@ fn unpack_reader_output(
     null_prob: Option<Vec<f64>>,
     null_logit: Option<Vec<f64>>,
 ) -> Result<ReaderOutput, JsValue> {
-    if bio_flat.len() != seq_len * 5 {
+    if n_reqs > localats::pipeline::MAX_REQUIREMENTS_PER_AUDIT + 1 {
+        return Err(core_err(LocalAtsError::LimitExceeded(
+            "Requirement count exceeds maximum audit limit".into(),
+        )));
+    }
+    if seq_len.checked_mul(5) != Some(bio_flat.len()) {
         return Err(js_err("Invalid BIO flat buffer length"));
     }
-    if support_flat.len() != n_reqs * 4 {
+    if n_reqs.checked_mul(4) != Some(support_flat.len()) {
         return Err(js_err("Invalid support flat buffer length"));
     }
-    if evidence_flat.len() != n_reqs * evidence_cols {
+    if n_reqs.checked_mul(evidence_cols) != Some(evidence_flat.len()) {
         return Err(js_err("Invalid evidence flat buffer length"));
+    }
+    if !bio_flat.iter().all(|v| v.is_finite())
+        || !support_flat.iter().all(|v| v.is_finite())
+        || !evidence_flat.iter().all(|v| v.is_finite())
+        || null_prob
+            .as_ref()
+            .is_some_and(|v| !v.iter().all(|x| x.is_finite()))
+        || null_logit
+            .as_ref()
+            .is_some_and(|v| !v.iter().all(|x| x.is_finite()))
+    {
+        return Err(js_err("Reader returned non-finite logits"));
     }
     let bio: Vec<[f64; 5]> = bio_flat
         .chunks_exact(5)
@@ -1259,7 +1338,7 @@ impl WasmExtractJobSession {
             job_raw,
             Some(CancellationToken::new()),
         )
-        .map_err(js_err)?;
+        .map_err(core_err)?;
         Ok(Self {
             inner,
             job_normalized,
@@ -1274,7 +1353,7 @@ impl WasmExtractJobSession {
     }
 
     pub fn next_step_json(&mut self) -> Result<String, JsValue> {
-        match self.inner.next_step().map_err(js_err)? {
+        match self.inner.next_step().map_err(core_err)? {
             ExtractJobStep::ReaderRequest { request_id, input } => pack_reader_request_meta(
                 request_id,
                 input,
@@ -1319,7 +1398,7 @@ impl WasmExtractJobSession {
             null_prob,
             null_logit,
         )?;
-        self.inner.submit(request_id, output).map_err(js_err)
+        self.inner.submit(request_id, output).map_err(core_err)
     }
 
     pub fn take_prepared_job(&mut self) -> Result<WasmPreparedJob, JsValue> {
@@ -1414,7 +1493,7 @@ impl WasmAuditSession {
             prepared_job.map(|p| &p.inner),
             pre_extracted.as_deref(),
         )
-        .map_err(js_err)?;
+        .map_err(core_err)?;
         Ok(Self {
             inner,
             pending_ids: Vec::new(),
@@ -1469,7 +1548,7 @@ impl WasmAuditSession {
     }
 
     pub fn next_step_json(&mut self) -> Result<String, JsValue> {
-        match self.inner.next_step().map_err(js_err)? {
+        match self.inner.next_step().map_err(core_err)? {
             AuditStep::ReaderRequest { request_id, input } => pack_reader_request_meta(
                 request_id,
                 input,
@@ -1522,6 +1601,6 @@ impl WasmAuditSession {
             null_prob,
             null_logit,
         )?;
-        self.inner.submit(request_id, output).map_err(js_err)
+        self.inner.submit(request_id, output).map_err(core_err)
     }
 }

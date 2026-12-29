@@ -2387,18 +2387,28 @@ pub fn tenure_guard(
                         let skill_years =
                             verified_work_years_dnf(requirement, timeline, resume, &dnf, true);
                         if skill_years > 0.0 && skill_years < minimum {
+                            let skill_duration = DurationInfo {
+                                years: (skill_years * 10.0).round() / 10.0,
+                                required: minimum,
+                                timeline_confidence: confidence,
+                            };
                             return TenureGuardResult {
                                 label: Label::Partial,
-                                duration: Some(duration),
+                                duration: Some(skill_duration),
                                 rule: Some("skill_tenure_shortfall".to_string()),
                             };
                         }
                         if skill_years <= 0.0
                             && required_skill_dnf_only_in_excluded_intervals(timeline, resume, &dnf)
                         {
+                            let zero_duration = DurationInfo {
+                                years: 0.0,
+                                required: minimum,
+                                timeline_confidence: confidence,
+                            };
                             return TenureGuardResult {
                                 label: Label::Partial,
-                                duration: Some(duration),
+                                duration: Some(zero_duration),
                                 rule: Some("skill_tenure_non_work_only".to_string()),
                             };
                         }

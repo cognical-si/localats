@@ -219,6 +219,7 @@ pub struct ByteLevelBpeTokenizer {
     added_raw: Vec<AddedTokenSpec>,
     added_norm: Vec<AddedTokenSpec>,
     vocab_size: usize,
+    fingerprint_sha256: String,
     pub cls_id: u32,
     pub sep_id: u32,
     pub unk_id: u32,
@@ -493,6 +494,40 @@ impl ByteLevelBpeTokenizer {
             .max()
             .map_or(0, |m| (m as usize).saturating_add(1));
 
+        let added_raw_sorted = sort_added(raw_map);
+        let added_norm_sorted = sort_added(norm_map);
+
+        // Compute a canonical SHA-256 fingerprint over the parsed tokenizer state
+        // (vocab, merge order, special token IDs, pretokenizer/normalizer flags, added tokens).
+        let mut fp = String::new();
+        fp.push_str(&format!(
+            "cls:{cls_id}|sep:{sep_id}|unk:{unk_id}|pre:{prefix}|re:{use_regex}|nfc:{nfc}\n"
+        ));
+        let mut vocab_sorted: Vec<(&String, &u32)> = vocab.iter().collect();
+        vocab_sorted.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+        for (tok, id) in vocab_sorted {
+            fp.push_str(&format!("v:{}:{tok}={id}\n", tok.len()));
+        }
+        let mut merges_sorted: Vec<_> = merge_rules.iter().collect();
+        merges_sorted.sort_by_key(|&(_, &(rank, _))| rank);
+        for (&(l, r), &(rank, m)) in merges_sorted {
+            fp.push_str(&format!("m:{rank}:{l},{r}->{m}\n"));
+        }
+        for (tag, list) in [("ar", &added_raw_sorted), ("an", &added_norm_sorted)] {
+            for spec in list {
+                let s: String = spec.content.iter().collect();
+                fp.push_str(&format!(
+                    "{tag}:{}:{s}={}:{}:{}:{}\n",
+                    s.len(),
+                    spec.id,
+                    spec.single_word,
+                    spec.lstrip,
+                    spec.rstrip
+                ));
+            }
+        }
+        let fingerprint_sha256 = crate::pack::sha256_hex(fp.as_bytes());
+
         Ok(Self {
             byte_syms,
             sym_to_vocab_id,
@@ -500,13 +535,20 @@ impl ByteLevelBpeTokenizer {
             prefix,
             use_regex,
             nfc,
-            added_raw: sort_added(raw_map),
-            added_norm: sort_added(norm_map),
+            added_raw: added_raw_sorted,
+            added_norm: added_norm_sorted,
             vocab_size,
+            fingerprint_sha256,
             cls_id,
             sep_id,
             unk_id,
         })
+    }
+
+    /// Canonical SHA-256 fingerprint of this parsed tokenizer configuration.
+    #[must_use]
+    pub fn fingerprint_sha256(&self) -> &str {
+        &self.fingerprint_sha256
     }
 
     /// Vocabulary size (`max_id + 1`, or `0` if empty).

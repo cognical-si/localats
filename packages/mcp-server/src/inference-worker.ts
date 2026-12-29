@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { extractJobRequirements, normalizeText } from "@cognical/localats";
+import { extractJobRequirements, LocalAtsLimitError, normalizeText } from "@cognical/localats";
 import { LOCALATS_V1_EXECUTION_PROFILE, LOCALATS_V2_EXECUTION_PROFILE } from "@cognical/localats/catalog";
 import type { LocalATS, PreparedJob, ReaderBackend, SessionIdentity } from "@cognical/localats";
 import { serveChild } from "./child-process.js";
@@ -47,19 +47,24 @@ class InferenceSession {
         throw error;
       }
     }
-    let input = request.input;
-    if (this.active.jdOnlyBio && input.preparedJob === undefined &&
-        input.preExtractedRequirements === undefined && input.requirements === undefined) {
-      const normalizedJob = normalizeText(input.jobDescription);
-      if (this.active.jdCache?.key !== normalizedJob) {
-        const extracted = await extractJobRequirements(normalizedJob, this.active.backend);
-        if (!extracted.preparedJob) throw new ToolError("MODEL_INTEGRITY_FAILED");
-        this.active.jdCache?.preparedJob.dispose();
-        this.active.jdCache = { key: normalizedJob, preparedJob: extracted.preparedJob };
+    try {
+      let input = request.input;
+      if (this.active.jdOnlyBio && input.preparedJob === undefined &&
+          input.preExtractedRequirements === undefined && input.requirements === undefined) {
+        const normalizedJob = normalizeText(input.jobDescription);
+        if (this.active.jdCache?.key !== normalizedJob) {
+          const extracted = await extractJobRequirements(normalizedJob, this.active.backend);
+          if (!extracted.preparedJob) throw new ToolError("MODEL_INTEGRITY_FAILED");
+          this.active.jdCache?.preparedJob.dispose();
+          this.active.jdCache = { key: normalizedJob, preparedJob: extracted.preparedJob };
+        }
+        input = { ...input, preparedJob: this.active.jdCache.preparedJob };
       }
-      input = { ...input, preparedJob: this.active.jdCache.preparedJob };
+      return { identity: expected, report: await this.active.reader.audit(input) };
+    } catch (error) {
+      if (error instanceof LocalAtsLimitError) throw new ToolError("FILE_LIMIT_EXCEEDED");
+      throw error;
     }
-    return { identity: expected, report: await this.active.reader.audit(input) };
   }
 
   async dispose() {

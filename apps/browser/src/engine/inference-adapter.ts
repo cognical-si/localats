@@ -19,7 +19,8 @@ export interface Finding extends Pick<ReaderFinding, "reqId" | "text" | "necessi
   sourceItem?: Span;
 }
 type Score = AuditReportV1["score"];
-export type PreviewReport = Omit<AuditReportV1, "findings"> & {
+export type PreviewReport = Omit<AuditReportV1, "schemaVersion" | "findings"> & {
+  schemaVersion: "localats.preview.v1";
   findings: (Omit<Finding, "trace" | "copyPenalties" | "copyGuardApplied" | "duration"> &
     { duration?: ReaderFinding["duration"] })[];
 };

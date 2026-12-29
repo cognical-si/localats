@@ -105,7 +105,9 @@ export class LocalAtsService {
     } catch (error) {
       const failure = safeError(error, "MODEL_INTEGRITY_FAILED");
       if (failure.code === "MODEL_NOT_INSTALLED") {
-        throw new ToolError("MODEL_NOT_INSTALLED", false, { action: `Run: localats model install ${packId}` });
+        const pack = this.catalog.find((entry) => entry.status === "available" && entry.id === packId);
+        const downloadable = pack?.status === "available" && typeof pack.downloadBaseUrl === "string";
+        throw new ToolError("MODEL_NOT_INSTALLED", false, downloadable ? { action: `Run: localats model install ${packId}` } : {});
       }
       throw failure;
     }
