@@ -2,24 +2,15 @@ from math import exp, isfinite
 from pathlib import Path
 
 from ..types import ReaderOutput
-from .pack import manifest_jd_only_bio, read_manifest, read_pack, read_verified_bytes, model_info
-from ..router import DEFAULT_PACK_CATALOG, LOCALATS_V1_EXECUTION_PROFILE, V2_PACK_CATALOG
-
-
-def _verify_known_catalog_pin(manifest):
-    for catalog in (V2_PACK_CATALOG, DEFAULT_PACK_CATALOG):
-        for entry in catalog:
-            if (entry.get("status") == "available"
-                    and entry.get("id") == manifest.get("id")
-                    and entry.get("version") == manifest.get("version")):
-                pinned = entry["manifest"]
-                if (manifest.get("sha256") != pinned["sha256"]
-                        or manifest.get("bytes") != pinned["bytes"]
-                        or manifest.get("filename") != pinned["filename"]
-                        or (pinned.get("tokenizerSha256") is not None
-                            and manifest.get("tokenizerSha256") != pinned["tokenizerSha256"])):
-                    raise ValueError(f"Manifest for known model {manifest.get('id')}@{manifest.get('version')} does not match pinned catalog digest")
-                return
+from .pack import (
+    manifest_jd_only_bio,
+    model_info,
+    read_manifest,
+    read_pack,
+    read_verified_bytes,
+    verify_reserved_catalog_manifest,
+)
+from ..router import LOCALATS_V1_EXECUTION_PROFILE
 
 
 def _check_matrix_shape(tensor, height, width, name, *, allow_batch_1=True):
@@ -125,10 +116,19 @@ class OnnxBackend:
             return
         directory = self.path if self.path.is_dir() else self.path.parent
         manifest = read_manifest(directory, self.manifest_source)
-        if self.manifest_source is None:
-            _verify_known_catalog_pin(manifest)
+        from_disk = not isinstance(self.manifest_source, dict)
+        catalog_entry = verify_reserved_catalog_manifest(manifest, from_disk=from_disk)
+        effective_tok_bytes = (
+            self._tokenizer_bytes
+            if self._tokenizer_bytes is not None
+            else (catalog_entry.get("tokenizerBytes") if catalog_entry else None)
+        )
         self.manifest, self.tokenizer = read_pack(
-            directory, manifest, self.tokenizer_path or directory / "tokenizer.json", tokenizer_bytes=self._tokenizer_bytes)
+            directory,
+            manifest,
+            self.tokenizer_path or directory / "tokenizer.json",
+            tokenizer_bytes=effective_tok_bytes,
+        )
         if not self.manifest["filename"].endswith(".onnx"):
             raise ValueError("Expected an ONNX model manifest")
         model_path = directory / manifest["filename"] if self.path == directory else self.path
@@ -193,11 +193,12 @@ class OnnxBackend:
         null_probability = None
         if ev_width == length + 1:
             null_probability = [_null_probability_for_row(row, start, length) for row in evidence]
-        elif "null_evidence_prob" in results:
+        if "null_evidence_prob" in results:
             parsed = _check_vector_shape(results["null_evidence_prob"], r, "null_evidence_prob")
             if not all(isfinite(value) and 0.0 <= value <= 1.0 for value in parsed):
                 raise ValueError("ONNX returned invalid null evidence probability")
-            null_probability = parsed
+            if null_probability is None:
+                null_probability = parsed
         null_logits = None
         if "evidence_null_logits" in results:
             parsed = _check_vector_shape(results["evidence_null_logits"], r, "evidence_null_logits")

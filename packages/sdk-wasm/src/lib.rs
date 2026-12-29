@@ -426,10 +426,16 @@ pub fn membership_indexes_json(
         serde_json::to_string(&membership_indexes(&r, &toks)).map_err(js_err)
     } else {
         // Pure span containment comparison works identically in UTF-16 coordinates directly.
-        let toks: Vec<Token> = wire_toks
-            .into_iter()
-            .map(|t| Token::new(t.id, t.char_start, t.char_end))
-            .collect();
+        if req.char_start > req.char_end {
+            return Err(js_err("Requirement span start must not exceed end"));
+        }
+        let mut toks = Vec::with_capacity(wire_toks.len());
+        for t in wire_toks {
+            if t.char_start > t.char_end {
+                return Err(js_err("Token span start must not exceed end"));
+            }
+            toks.push(Token::new(t.id, t.char_start, t.char_end));
+        }
         serde_json::to_string(&membership_indexes(&req, &toks)).map_err(js_err)
     }
 }
@@ -674,13 +680,39 @@ pub fn audit_copy_json(
     serde_json::to_string(&copy).map_err(js_err)
 }
 
+fn default_copy_kind() -> localats::types::CopyKind {
+    localats::types::CopyKind::Verbatim
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireCopiedSpanIn {
+    quote: String,
+    char_start: usize,
+    char_end: usize,
+    #[serde(default = "default_copy_kind")]
+    kind: localats::types::CopyKind,
+}
+
 #[wasm_bindgen]
 pub fn flagged_copy_has_independent_evidence_json(
     spans_json: &str,
     copied_json: &str,
 ) -> Result<bool, JsValue> {
     let raw_spans: Vec<WireCopySpanRef> = serde_json::from_str(spans_json).map_err(js_err)?;
-    let copied: Vec<CopiedSpan> = serde_json::from_str(copied_json).map_err(js_err)?;
+    let copied_in: Vec<WireCopiedSpanIn> = serde_json::from_str(copied_json).map_err(js_err)?;
+    let mut copied: Vec<CopiedSpan> = Vec::with_capacity(copied_in.len());
+    for c in copied_in {
+        if c.char_start > c.char_end {
+            return Err(js_err("Copied span start must not exceed end"));
+        }
+        copied.push(CopiedSpan {
+            quote: c.quote,
+            char_start: c.char_start,
+            char_end: c.char_end,
+            kind: c.kind,
+        });
+    }
     for s in raw_spans {
         if s.char_start > s.char_end {
             return Err(js_err("Evidence span start must not exceed end"));

@@ -101,10 +101,10 @@ pub struct JobBatch {
     pub tokens: Vec<Token>,
 }
 
-/// Diagnostics emitted by [`extract_job_requirements`].
 /// Canonical schema version for deterministic preview reports (distinct from neural `localats.audit.v1`).
 pub const PREVIEW_REPORT_SCHEMA_VERSION: &str = "localats.preview.v1";
 
+/// Diagnostics emitted by [`extract_job_requirements`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractionDiagnostics {
     pub jd_tokens: usize,
@@ -769,7 +769,7 @@ impl ExtractJobSession {
         Ok(Self {
             job,
             model_info,
-            tokenizer_sha256: tokenizer.fingerprint_sha256().to_string(),
+            tokenizer_sha256: tokenizer.live_fingerprint_sha256(),
             extraction_max_tokens: planned.budget,
             cls_id: tokenizer.cls_id,
             sep_id: tokenizer.sep_id,
@@ -1000,7 +1000,7 @@ impl AuditSession {
             if prepared.normalized_jd_sha256 != jd_hash
                 || prepared.model_id != config.model_info.id
                 || prepared.model_sha256 != config.model_info.sha256
-                || prepared.tokenizer_sha256 != tokenizer.fingerprint_sha256()
+                || prepared.tokenizer_sha256 != tokenizer.live_fingerprint_sha256()
                 || prepared.extraction_max_tokens != effective_budget
                 || prepared.diagnostics.resolved_requirements != prepared.requirements.len()
                 || prepared.requirements_sha256 != hash_requirement_specs(&prepared.requirements)
@@ -1867,6 +1867,239 @@ pub struct PreviewReport {
     pub findings: Vec<PreviewFinding>,
 }
 
+fn preview_stem(word: &str) -> &str {
+    let mut s = word;
+    if s.len() >= 4 && s.ends_with('s') && !s.ends_with("ss") {
+        s = &s[..s.len() - 1];
+    }
+    if s.len() >= 7 && s.ends_with("ment") {
+        s = &s[..s.len() - 4];
+    } else if s.len() >= 6 && s.ends_with("ing") {
+        s = &s[..s.len() - 3];
+    } else if s.len() >= 5 && s.ends_with("ed") {
+        s = &s[..s.len() - 2];
+    }
+    if s.len() >= 6 && s.ends_with("er") {
+        s = &s[..s.len() - 2];
+    }
+    if s.len() >= 5 && s.ends_with('e') {
+        s = &s[..s.len() - 1];
+    }
+    s
+}
+
+fn preview_duration_scope_terms(quote: &str) -> Vec<String> {
+    static WORD_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[a-z0-9]+(?:-[a-z0-9]+)*").unwrap());
+    static GENERIC_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+        [
+            "a",
+            "an",
+            "and",
+            "as",
+            "at",
+            "be",
+            "by",
+            "career",
+            "commercial",
+            "demonstrated",
+            "direct",
+            "eight",
+            "eighteen",
+            "eighty",
+            "eleven",
+            "equivalent",
+            "exp",
+            "experience",
+            "experienced",
+            "fifteen",
+            "fifty",
+            "five",
+            "for",
+            "forty",
+            "four",
+            "fourteen",
+            "from",
+            "full",
+            "full-time",
+            "hands",
+            "hands-on",
+            "have",
+            "having",
+            "in",
+            "industry",
+            "least",
+            "min",
+            "minimum",
+            "month",
+            "months",
+            "more",
+            "must",
+            "nine",
+            "nineteen",
+            "ninety",
+            "of",
+            "on",
+            "one",
+            "or",
+            "overall",
+            "paid",
+            "plus",
+            "practical",
+            "prior",
+            "production",
+            "professional",
+            "proven",
+            "real-world",
+            "recent",
+            "related",
+            "relevant",
+            "required",
+            "role",
+            "roles",
+            "seven",
+            "seventeen",
+            "seventy",
+            "similar",
+            "six",
+            "sixteen",
+            "sixty",
+            "solid",
+            "strong",
+            "technical",
+            "ten",
+            "the",
+            "thirteen",
+            "thirty",
+            "three",
+            "time",
+            "to",
+            "total",
+            "track",
+            "twelve",
+            "twenty",
+            "two",
+            "using",
+            "verified",
+            "with",
+            "work",
+            "working",
+            "year",
+            "years",
+            "yr",
+            "yrs",
+        ]
+        .into_iter()
+        .collect()
+    });
+    let low = quote.to_ascii_lowercase();
+    let mut terms = Vec::new();
+    let mut seen = HashSet::new();
+    for m in WORD_RE.find_iter(&low) {
+        let w = m.as_str();
+        if w.len() < 2 || w.bytes().all(|b| b.is_ascii_digit()) || GENERIC_WORDS.contains(w) {
+            continue;
+        }
+        let stem = preview_stem(w).to_string();
+        if seen.insert(stem.clone()) {
+            terms.push(stem);
+        }
+    }
+    terms
+}
+
+fn preview_scoped_work_match(
+    resume: &str,
+    timeline: &Timeline,
+    scope_terms: &[String],
+) -> (f64, bool) {
+    static WORD_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[a-z0-9]+(?:-[a-z0-9]+)*").unwrap());
+    static SECTION_STOP_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?im)^(?:education|academic|skills|technical\s+skills|projects|certifications|awards|publications)\s*:?\s*$",
+        )
+        .unwrap()
+    });
+    let resume_low = resume.to_ascii_lowercase();
+    let resume_stems: HashSet<&str> = WORD_RE
+        .find_iter(&resume_low)
+        .map(|m| preview_stem(m.as_str()))
+        .collect();
+    let any_scope_hit = scope_terms
+        .iter()
+        .any(|t| resume_stems.contains(t.as_str()));
+
+    let mut all_starts: Vec<usize> = timeline
+        .intervals
+        .iter()
+        .map(|iv| iv.char_start)
+        .chain(timeline.excluded_intervals.iter().map(|ev| ev.char_start))
+        .collect();
+    all_starts.sort_unstable();
+    all_starts.dedup();
+
+    let mut matched_ranges: Vec<(i32, i32)> = Vec::new();
+    for iv in timeline
+        .intervals
+        .iter()
+        .filter(|iv| iv.kind == IntervalKind::Work)
+    {
+        let start_byte = resume
+            .get(..iv.char_start.min(resume.len()))
+            .and_then(|prefix| prefix.rfind('\n'))
+            .map_or(0, |nl| nl + 1);
+        let next_interval_start = all_starts
+            .iter()
+            .copied()
+            .find(|&pos| pos > iv.char_start)
+            .and_then(|pos| {
+                resume
+                    .get(..pos.min(resume.len()))
+                    .and_then(|prefix| prefix.rfind('\n'))
+                    .map(|nl| nl + 1)
+            })
+            .unwrap_or(resume.len());
+        let search_end = next_interval_start.max(iv.char_end.min(resume.len()));
+        let mut block_end = search_end.min(resume.len());
+        if let Some(after_line) = resume.get(iv.char_end.min(block_end)..block_end) {
+            if let Some(stop_m) = SECTION_STOP_RE.find(after_line) {
+                block_end = iv.char_end.min(block_end) + stop_m.start();
+            }
+        }
+        let block_raw = resume.get(start_byte..block_end).unwrap_or("");
+        let block_low = block_raw.to_ascii_lowercase();
+        let block_stems: HashSet<&str> = WORD_RE
+            .find_iter(&block_low)
+            .map(|m| preview_stem(m.as_str()))
+            .collect();
+        let block_has_tech_skill =
+            !crate::structure::tech_skills::match_tech_skills(block_raw).is_empty();
+        if scope_terms.iter().all(|t| {
+            block_stems.contains(t.as_str()) || (t == "softwar" && block_has_tech_skill)
+        }) {
+            matched_ranges.push((iv.start_month, iv.end_month));
+        }
+    }
+
+    if matched_ranges.is_empty() {
+        return (0.0, any_scope_hit);
+    }
+    matched_ranges.sort_unstable();
+    let mut merged: Vec<(i32, i32)> = Vec::with_capacity(matched_ranges.len());
+    for (s, e) in matched_ranges {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    let total_months: i32 = merged.into_iter().map(|(s, e)| (e - s).max(0)).sum();
+    (f64::from(total_months) / 12.0, any_scope_hit)
+}
+
 /// Run the deterministic, model-free preview audit (UTF-16 wire offsets) used by browser UI preview.
 pub fn audit_preview(
     resume_raw: &str,
@@ -1976,7 +2209,11 @@ pub fn audit_preview(
                 r == "non_production_scope_cap" || r.starts_with("major_version_mismatch:")
             });
             let all_work = skills.sub_skills.iter().all(|s| s.present_in_work);
-            if all_work && !cap && !direct.is_empty() {
+            if all_work
+                && !cap
+                && !direct.is_empty()
+                && (min_yrs.is_none() || timeline.confidence == TimelineConfidence::Complete)
+            {
                 Label::Supported
             } else if !relevant.is_empty()
                 || skills.sub_skills.iter().any(|s| s.present_in_skills_only)
@@ -1985,23 +2222,45 @@ pub fn audit_preview(
             } else {
                 Label::NotEvidenced
             }
-        } else if min_yrs.is_some() {
-            if !work_timeline_lines.is_empty() {
+        } else if let Some(required_years) = min_yrs {
+            let scope_terms = preview_duration_scope_terms(&req.quote);
+            if scope_terms.is_empty() {
+                if !work_timeline_lines.is_empty() {
+                    let prod_lines_ok = !req_practice
+                        || lines.iter().any(|l| {
+                            !WEAK_RE.is_match(l.quote)
+                                && ACTION_RE.is_match(l.quote)
+                                && PROD_RE.is_match(l.quote)
+                        });
+                    if timeline.confidence == TimelineConfidence::Complete && prod_lines_ok {
+                        Label::Supported
+                    } else {
+                        Label::Partial
+                    }
+                } else if !relevant.is_empty() {
+                    Label::Partial
+                } else {
+                    Label::NotEvidenced
+                }
+            } else {
+                let (matched_years, any_scope_hit) =
+                    preview_scoped_work_match(&text, &timeline, &scope_terms);
                 let prod_lines_ok = !req_practice
                     || lines.iter().any(|l| {
                         !WEAK_RE.is_match(l.quote)
                             && ACTION_RE.is_match(l.quote)
                             && PROD_RE.is_match(l.quote)
                     });
-                if timeline.confidence == TimelineConfidence::Complete && prod_lines_ok {
+                if timeline.confidence == TimelineConfidence::Complete
+                    && prod_lines_ok
+                    && matched_years + 1e-9 >= required_years
+                {
                     Label::Supported
-                } else {
+                } else if any_scope_hit || !relevant.is_empty() {
                     Label::Partial
+                } else {
+                    Label::NotEvidenced
                 }
-            } else if !relevant.is_empty() {
-                Label::Partial
-            } else {
-                Label::NotEvidenced
             }
         } else if !relevant.is_empty() {
             Label::Partial

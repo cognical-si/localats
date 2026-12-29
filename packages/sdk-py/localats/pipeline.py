@@ -292,15 +292,35 @@ def _report_from_dict(raw: dict) -> AuditReportV1:
     )
 
 
-def extract_job_requirements(job: str, backend, tokenizer=None, *, cancellation=None, **_options) -> ExtractedJobRequirements:
-    """Run the JD-only BIO extraction pass and return resolved requirements with diagnostics."""
+def _bind_cancellation(cancellation):
+    if isinstance(cancellation, _core.CancellationToken):
+        cancel_token = cancellation
+
+        def check():
+            if cancel_token.is_cancelled():
+                raise InterruptedError("LocalATS audit cancelled")
+
+        return cancel_token, check
+
     cancel_token = _core.CancellationToken()
 
     def check():
-        if cancellation is not None and cancellation():
-            cancel_token.cancel()
-            raise InterruptedError("LocalATS audit cancelled")
+        if cancellation is not None:
+            try:
+                cancelled = cancellation()
+            except InterruptedError:
+                cancel_token.cancel()
+                raise
+            if cancelled:
+                cancel_token.cancel()
+                raise InterruptedError("LocalATS audit cancelled")
 
+    return cancel_token, check
+
+
+def extract_job_requirements(job: str, backend, tokenizer=None, *, cancellation=None, **_options) -> ExtractedJobRequirements:
+    """Run the JD-only BIO extraction pass and return resolved requirements with diagnostics."""
+    cancel_token, check = _bind_cancellation(cancellation)
     check()
     active_tokenizer = backend.tokenizer if tokenizer is None else tokenizer
     try:
@@ -363,15 +383,7 @@ def audit(
     if jd_only_bio_pass is not None and type(jd_only_bio_pass) is not bool:
         raise ValueError("jd_only_bio_pass must be a boolean")
 
-    cancel_token = _core.CancellationToken()
-
-    def check():
-        if cancellation is not None:
-            result = cancellation()
-            if result:
-                cancel_token.cancel()
-                raise InterruptedError("LocalATS audit cancelled")
-
+    cancel_token, check = _bind_cancellation(cancellation)
     check()
     resume_text = _decode_resume(resume)
     provided = _select_provided_requirements(

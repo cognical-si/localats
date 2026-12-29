@@ -122,15 +122,22 @@ struct WireToken {
     text: Option<String>,
 }
 
-fn tokens_from_wire(wire: Vec<WireToken>) -> Vec<Token> {
-    wire.into_iter()
-        .map(|t| Token {
+fn tokens_from_wire(wire: Vec<WireToken>) -> PyResult<Vec<Token>> {
+    let mut out = Vec::with_capacity(wire.len());
+    for t in wire {
+        if t.start > t.end {
+            return Err(PyValueError::new_err(
+                "Token span start must not exceed end",
+            ));
+        }
+        out.push(Token {
             id: t.id,
             start: t.start,
             end: t.end,
             synthetic_text: t.text,
-        })
-        .collect()
+        });
+    }
+    Ok(out)
 }
 
 fn tokens_to_wire(tokens: Vec<Token>) -> Vec<WireToken> {
@@ -291,7 +298,7 @@ fn decode_bio_json(
     seq_len: usize,
 ) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     let bio_len = seq_len
         .checked_mul(5)
         .ok_or_else(|| PyValueError::new_err("Overflow computing BIO buffer length"))?;
@@ -361,7 +368,7 @@ fn heading_lines_json(job: &str) -> PyResult<String> {
 #[pyfunction]
 fn trim_job_json(job: &str, tokens_json: &str, limit: usize) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     let trimmed = trim_job(job, &tokens, limit);
     serde_json::to_string(&tokens_to_wire(trimmed)).map_err(json_err)
 }
@@ -369,6 +376,11 @@ fn trim_job_json(job: &str, tokens_json: &str, limit: usize) -> PyResult<String>
 #[pyfunction]
 fn membership_indexes_json(req_json: &str, tokens_json: &str) -> PyResult<Vec<usize>> {
     let req: WireCopyReq = serde_json::from_str(req_json).map_err(json_err)?;
+    if req.char_start > req.char_end {
+        return Err(PyValueError::new_err(
+            "Requirement span start must not exceed end",
+        ));
+    }
     let spec = RequirementSpec {
         req_id: req.req_id,
         quote: req.quote,
@@ -378,7 +390,7 @@ fn membership_indexes_json(req_json: &str, tokens_json: &str) -> PyResult<Vec<us
         sub_skills: req.sub_skills,
     };
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     Ok(membership_indexes(&spec, &tokens))
 }
 
@@ -760,7 +772,7 @@ fn plan_windows_json(
     overlap: usize,
 ) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     let windows = plan_windows(text, &tokens, capacity, overlap).map_err(map_err)?;
     serde_json::to_string(&windows).map_err(json_err)
 }
@@ -773,7 +785,7 @@ struct WireJobBatch {
 #[pyfunction]
 fn plan_job_batches_json(job: &str, tokens_json: &str, limit: usize) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     let batches: Vec<WireJobBatch> = plan_job_batches(job, &tokens, limit)
         .into_iter()
         .map(|b| WireJobBatch {
@@ -840,7 +852,7 @@ fn line_segments_py(text: &str, content_start: usize, content_end: usize) -> Vec
 #[pyfunction]
 fn project_spans_json(text: &str, tokens_json: &str, weights: Vec<f64>) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     let spans: Vec<WireRankedSpan> = project_spans(text, &tokens, &weights)
         .into_iter()
         .map(|s| WireRankedSpan {
@@ -866,7 +878,7 @@ fn project_evidence_details_json(
     null_prob: Option<f64>,
 ) -> PyResult<String> {
     let wire_toks: Vec<WireToken> = serde_json::from_str(tokens_json).map_err(json_err)?;
-    let tokens = tokens_from_wire(wire_toks);
+    let tokens = tokens_from_wire(wire_toks)?;
     let out = project_evidence_details(resume, &tokens, &scores, null_logit, null_prob)
         .map_err(map_err)?;
     let spans = out
@@ -1217,6 +1229,10 @@ impl PyCancellationToken {
     }
 
     fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+
+    fn __call__(&self) -> bool {
         self.inner.is_cancelled()
     }
 }

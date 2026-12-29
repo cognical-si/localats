@@ -551,6 +551,20 @@ impl ByteLevelBpeTokenizer {
         &self.fingerprint_sha256
     }
 
+    /// SHA-256 fingerprint bound to both the immutable vocab/merges digest and the current
+    /// special token IDs (`cls_id`, `sep_id`, `unk_id`), preventing stale prepared-job bindings
+    /// if a Rust caller mutates those public fields after construction.
+    #[must_use]
+    pub fn live_fingerprint_sha256(&self) -> String {
+        let mut payload = String::with_capacity(self.fingerprint_sha256.len() + 48);
+        payload.push_str(&self.fingerprint_sha256);
+        payload.push_str(&format!(
+            "\ncls={}\nsep={}\nunk={}\n",
+            self.cls_id, self.sep_id, self.unk_id
+        ));
+        crate::pack::sha256_hex(payload.as_bytes())
+    }
+
     /// Vocabulary size (`max_id + 1`, or `0` if empty).
     #[must_use]
     pub const fn vocab_size(&self) -> usize {

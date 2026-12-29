@@ -1,5 +1,6 @@
 import type { AuditInput, AuditReportV1, DocumentInput, LocalATS, PreparedDocument, SessionIdentity } from "../types.js";
 import type { BrowserLocalOptions } from "../index.js";
+import { LocalAtsLimitError } from "../inference/pipeline.js";
 import { executionProfileId, LOCALATS_V1_EXECUTION_PROFILE as qualified } from "../catalog/default-catalog.js";
 import { PackLoadError, requireBrowserCacheController } from "./pack-store.js";
 import type { Progress } from "./pack-store.js";
@@ -14,7 +15,7 @@ export type Request =
 export type Reply =
   | { id: number; progress: [number, number] }
   | { id: number; result: AuditReportV1 | PreparedDocument | WorkerLoadResult | undefined }
-  | { id: number; error: string; name: string; code?: PackLoadError["code"] };
+  | { id: number; error: string; name: string; code?: PackLoadError["code"] | "FILE_LIMIT_EXCEEDED" };
 type Pending = { resolve: (report: AuditReportV1 | PreparedDocument | WorkerLoadResult | undefined) => void; reject: (error: unknown) => void; progress?: Progress };
 
 export interface BrowserWorker extends LocalATS {
@@ -62,7 +63,11 @@ export function openBrowserWorker(openOptions: WorkerOpenOptions = {}): BrowserW
     if ("progress" in data) {
       try { job.progress?.(...data.progress); } catch (error) { stop(error); }
     } else if ("error" in data) {
-      const error = data.code ? new PackLoadError(data.code, data.error) : new Error(data.error);
+      const error = data.code === "FILE_LIMIT_EXCEEDED"
+        ? new LocalAtsLimitError(data.error)
+        : data.code
+          ? new PackLoadError(data.code, data.error)
+          : new Error(data.error);
       error.name = data.name;
       job.reject(error);
     } else job.resolve(data.result);

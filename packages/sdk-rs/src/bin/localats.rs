@@ -362,14 +362,20 @@ fn pack_directory(
                 return Err("Invalid model manifest".into());
             };
             if found_id != pack.id {
-                let is_known_other = default_pack_catalog().iter().any(|entry| match entry {
-                    PackDescriptor::Available(avail) => avail.id == found_id,
-                    PackDescriptor::Planned(planned) => planned.id == found_id,
+                let found_version = rec.get("version").and_then(Value::as_str);
+                let is_known_available_other = default_pack_catalog().iter().any(|entry| {
+                    matches!(
+                        entry,
+                        PackDescriptor::Available(avail)
+                            if avail.id == found_id
+                                && found_version == Some(avail.version.as_str())
+                                && serde_json::to_value(&avail.manifest).ok().as_ref() == Some(&rec)
+                    )
                 });
-                if is_known_other {
+                if is_known_available_other {
                     return Ok(None);
                 }
-                return Err("Unknown model identifier in model_manifest.json".into());
+                return Err("Unknown or malformed model manifest in model_manifest.json".into());
             }
         }
     }

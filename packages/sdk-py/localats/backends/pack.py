@@ -76,19 +76,74 @@ def manifest_jd_only_bio(manifest):
                 capabilities.get("jdOnlyBioPass") is True or capabilities.get("jdOnlyBio") is True)))
 
 
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+MAX_TOKENIZER_BYTES = 32 * 1024 * 1024
+MAX_CONFIG_BYTES = 1 * 1024 * 1024
+
+
+def read_bounded_bytes(path, max_bytes, label="Model pack file"):
+    with open_regular_file(path) as (handle, info):
+        if info.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds its size limit")
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} exceeds its size limit")
+    return data
+
+
 def read_manifest(directory, manifest=None):
     if manifest is None:
         manifest = directory / "model_manifest.json"
     if not isinstance(manifest, dict):
         from pathlib import Path
-        manifest = json.loads(Path(manifest).read_bytes())
+        raw = read_bounded_bytes(Path(manifest), MAX_MANIFEST_BYTES, "Model manifest")
+        manifest = json.loads(raw)
     return validate_manifest(manifest)
+
+
+def verify_reserved_catalog_manifest(manifest, *, from_disk: bool):
+    """Enforce exact canonical manifest pinning for reserved catalog model IDs loaded from disk.
+
+    Returns the matched available catalog entry when present, or ``None`` for non-catalog models
+    and caller-supplied custom in-memory manifest dicts.
+    """
+    from ..router import DEFAULT_PACK_CATALOG, V2_PACK_CATALOG
+
+    model_id = manifest.get("id")
+    version = manifest.get("version")
+    reserved_ids = set()
+    available_match = None
+    for catalog in (V2_PACK_CATALOG, DEFAULT_PACK_CATALOG):
+        for entry in catalog:
+            eid = entry.get("id")
+            if isinstance(eid, str):
+                reserved_ids.add(eid)
+            if (entry.get("status") == "available"
+                    and eid == model_id
+                    and entry.get("version") == version
+                    and available_match is None):
+                available_match = entry
+
+    if from_disk and model_id in reserved_ids:
+        if available_match is None:
+            raise ValueError(
+                f"Unrecognized or unpinned version for reserved catalog model {model_id}@{version}"
+            )
+        if manifest != available_match["manifest"]:
+            raise ValueError(
+                f"Manifest for known model {model_id}@{version} does not match pinned catalog manifest"
+            )
+        return available_match
+
+    if available_match is not None and manifest == available_match["manifest"]:
+        return available_match
+    return None
 
 
 def read_pack(directory, manifest, tokenizer_path, *, tokenizer_bytes=None):
     manifest = read_manifest(directory, manifest)
     if tokenizer_bytes is None:
-        raw = tokenizer_path.read_bytes()
+        raw = read_bounded_bytes(tokenizer_path, MAX_TOKENIZER_BYTES, "Tokenizer")
         if manifest.get("tokenizerSha256") and sha256(raw).hexdigest() != manifest["tokenizerSha256"]:
             raise ValueError("Tokenizer SHA-256 mismatch")
     else:

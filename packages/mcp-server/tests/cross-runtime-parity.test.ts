@@ -11,8 +11,9 @@ const fixturePath = fileURLToPath(new URL("../../spec/conformance/multi_window_p
 const pythonSdk = fileURLToPath(new URL("../../sdk-py", import.meta.url));
 const localPython = fileURLToPath(new URL("../.cache/parity-venv/bin/python", import.meta.url));
 const python = process.env.LOCALATS_PARITY_PYTHON ?? (existsSync(localPython) ? localPython : "python3");
+const requireWheel = process.env.LOCALATS_PARITY_REQUIRE_WHEEL === "1";
 const pythonInstalledCore = spawnSync(python, ["-c", "import onnxruntime, numpy, localats._localats_core"], { stdio: "ignore" }).status === 0;
-const pythonSourceCore = !pythonInstalledCore && spawnSync(
+const pythonSourceCore = !requireWheel && !pythonInstalledCore && spawnSync(
   python,
   ["-c", "import onnxruntime, numpy, localats._localats_core"],
   { stdio: "ignore", env: { ...process.env, PYTHONPATH: pythonSdk } },

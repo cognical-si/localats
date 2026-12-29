@@ -1,3 +1,4 @@
+import { LocalAtsLimitError } from "./inference/pipeline.js";
 import { extractDocument } from "./ingest/index.js";
 import { PackLoadError } from "./runtime/pack-store.js";
 import { WorkerSession } from "./runtime/worker-session.js";
@@ -30,8 +31,16 @@ worker.onmessage = async ({ data }: MessageEvent<Request>) => {
       send({ id, result: await session.audit(data.loadId, { ...data.input, signal: controller.signal }, data.identity) });
     }
   } catch (error) {
-    send({ id, error: error instanceof Error ? error.message : String(error), name: error instanceof Error ? error.name : "Error",
-      ...(error instanceof PackLoadError && { code: error.code }) });
+    send({
+      id,
+      error: error instanceof Error ? error.message : String(error),
+      name: error instanceof Error ? error.name : "Error",
+      ...(error instanceof PackLoadError
+        ? { code: error.code }
+        : error instanceof LocalAtsLimitError
+          ? { code: "FILE_LIMIT_EXCEEDED" as const }
+          : {}),
+    });
   } finally {
     controllers.delete(id);
   }

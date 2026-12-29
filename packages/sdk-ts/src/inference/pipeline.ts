@@ -57,6 +57,24 @@ function requirementsMatch(a: readonly Requirement[], b: readonly Requirement[])
   return true;
 }
 
+function cloneRequirements(reqs: readonly Requirement[]): Requirement[] {
+  return reqs.map((req) => ({
+    ...req,
+    subSkills: req.subSkills.map((skill) => ({ ...skill })),
+  }));
+}
+
+function freezeRequirements(reqs: Requirement[]): Requirement[] {
+  for (const req of reqs) {
+    for (const skill of req.subSkills) {
+      Object.freeze(skill);
+    }
+    Object.freeze(req.subSkills);
+    Object.freeze(req);
+  }
+  return Object.freeze(reqs) as Requirement[];
+}
+
 class WasmPreparedJobHandle implements PreparedJob {
   private inner: WasmPreparedJob | undefined;
   readonly normalizedJdSha256: string;
@@ -75,8 +93,10 @@ class WasmPreparedJobHandle implements PreparedJob {
     this.modelSha256 = handle.model_sha256();
     this.tokenizerSha256 = handle.tokenizer_sha256();
     this.extractionMaxTokens = handle.extraction_max_tokens();
-    this.requirements = JSON.parse(handle.requirements_json()) as Requirement[];
-    this.diagnostics = JSON.parse(handle.diagnostics_json()) as JobExtractionDiagnostics;
+    this.requirements = freezeRequirements(JSON.parse(handle.requirements_json()) as Requirement[]);
+    const parsedDiag = JSON.parse(handle.diagnostics_json()) as JobExtractionDiagnostics;
+    Object.freeze(parsedDiag.warnings);
+    this.diagnostics = Object.freeze(parsedDiag);
   }
 
   /** @internal */
@@ -267,7 +287,7 @@ export async function extractJobRequirements(
       }
       if (step.kind === "complete") {
         const prepared = new WasmPreparedJobHandle(session.take_prepared_job());
-        const result = prepared.requirements.slice() as ExtractedJobRequirements;
+        const result = cloneRequirements(prepared.requirements) as ExtractedJobRequirements;
         Object.defineProperties(result, {
           requirements: { value: result, enumerable: false },
           diagnostics: { value: prepared.diagnostics, enumerable: false },

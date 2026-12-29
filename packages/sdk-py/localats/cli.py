@@ -165,10 +165,15 @@ def _pack_directory(root, location, pack):
             if not isinstance(found_id, str):
                 raise ValueError("Invalid model manifest")
             if found_id != pack["id"]:
-                known_ids = {entry.get("id") for entry in DEFAULT_PACK_CATALOG}
-                if found_id in known_ids:
+                is_known_available_other = any(
+                    entry.get("status") == "available"
+                    and entry.get("id") == found_id
+                    and manifest_record == entry.get("manifest")
+                    for entry in DEFAULT_PACK_CATALOG
+                )
+                if is_known_available_other:
                     return None
-                raise ValueError("Unknown model identifier in model_manifest.json")
+                raise ValueError("Unknown or malformed model manifest in model_manifest.json")
     if present != len(names):
         raise ValueError("Incomplete model pack")
 
@@ -220,9 +225,14 @@ def _audit(args, root, location):
     try:
         directory = _pack_directory(root, location, pack)
         if directory is None:
+            action = (
+                f"Run: localats model install {pack['id']}"
+                if pack.get("downloadBaseUrl")
+                else "Pass --model-dir pointing to a verified LocalATS model pack directory."
+            )
             raise _CliError(
                 "MODEL_NOT_INSTALLED", "A verified LocalATS model pack is required.",
-                action=f"Run: localats model install {pack['id']}",
+                action=action,
             )
         manifest = pack["manifest"]
         profile = pack["executionProfile"]

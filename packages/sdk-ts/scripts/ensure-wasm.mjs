@@ -5,8 +5,6 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const sdkTsDir = resolve(here, "..");
 const packagesDir = resolve(sdkTsDir, "..");
-const wasmFile = join(sdkTsDir, "src", "core", "generated", "core_bg.wasm");
-const integrityFile = join(sdkTsDir, "src", "core", "integrity.ts");
 
 function newestMtimeMs(target) {
   if (!existsSync(target)) return 0;
@@ -35,8 +33,17 @@ const inputPaths = [
   join(sdkTsDir, "scripts", "build-wasm.mjs"),
 ];
 
-const missing = !existsSync(wasmFile) || !existsSync(integrityFile);
-const outMtime = missing ? 0 : Math.min(statSync(wasmFile).mtimeMs, statSync(integrityFile).mtimeMs);
+const generatedDir = join(sdkTsDir, "src", "core", "generated");
+const outputFiles = [
+  join(generatedDir, "core.js"),
+  join(generatedDir, "core.d.ts"),
+  join(generatedDir, "core_bg.wasm"),
+  join(generatedDir, "core_bg.wasm.d.ts"),
+  join(sdkTsDir, "src", "core", "integrity.ts"),
+];
+
+const missing = outputFiles.some((file) => !existsSync(file));
+const outMtime = missing ? 0 : Math.min(...outputFiles.map((file) => statSync(file).mtimeMs));
 const newestInput = Math.max(...inputPaths.map(newestMtimeMs));
 
 if (missing || newestInput > outMtime) {

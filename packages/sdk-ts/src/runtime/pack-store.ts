@@ -97,13 +97,54 @@ async function fetchPack(url: string, signal?: AbortSignal) {
   return response;
 }
 
+const MAX_MANIFEST_BYTES = 1 * 1024 * 1024;
+const MAX_TOKENIZER_BYTES = 32 * 1024 * 1024;
+const MAX_CACHED_WASM_BYTES = 32 * 1024 * 1024;
+
+async function readResponseBounded(response: Response, maxBytes: number, label: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const declared = response.headers.get("Content-Length");
+  if (declared !== null) {
+    const parsed = Number(declared);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw integrityFailed(`${label} exceeds its size limit`);
+    }
+  }
+  if (!response.body) {
+    const raw = await response.arrayBuffer();
+    if (raw.byteLength > maxBytes) throw integrityFailed(`${label} exceeds its size limit`);
+    return raw;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw integrityFailed(`${label} exceeds its size limit`);
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined.buffer;
+}
+
 async function metadataBytes(base: string, name: string, signal: AbortSignal | undefined,
-  verify: (bytes: ArrayBuffer) => Promise<void>, expectedHash?: string, cacheOnly = false): Promise<{ bytes: ArrayBuffer; persisted: boolean }> {
+  verify: (bytes: ArrayBuffer) => Promise<void>, maxBytes: number, expectedHash?: string, cacheOnly = false): Promise<{ bytes: ArrayBuffer; persisted: boolean }> {
   const address = url(base, name);
   if (cacheOnly) {
     const entry = await cachedResponse(metadataCache, address);
     if (!entry) throw modelNotReady();
-    const bytes = await entry.arrayBuffer();
+    const bytes = await readResponseBounded(entry, maxBytes, name, signal);
     try { await verify(bytes); } catch { throw integrityFailed("Invalid cached model metadata"); }
     signal?.throwIfAborted();
     return { bytes, persisted: true };
@@ -113,7 +154,7 @@ async function metadataBytes(base: string, name: string, signal: AbortSignal | u
     const cached = await cache?.match(address).catch(() => undefined);
     if (!cached) return undefined;
     try {
-      const bytes = await cached.arrayBuffer();
+      const bytes = await readResponseBounded(cached, maxBytes, name, signal);
       if (expectedHash && await sha256(bytes) !== expectedHash) return undefined;
       await verify(bytes);
       return bytes;
@@ -127,7 +168,7 @@ async function metadataBytes(base: string, name: string, signal: AbortSignal | u
   }
   try {
     const response = await fetchPack(address, signal);
-    const bytes = await response.arrayBuffer();
+    const bytes = await readResponseBounded(response, maxBytes, name, signal);
     await verify(bytes);
     let persisted = false;
     if (cache) {
@@ -178,7 +219,7 @@ async function loadPackManifestWithStatus(source: PackSource, signal?: AbortSign
       if (cacheOnly && manifest.id !== pinned.id) throw modelNotReady();
       throw integrityFailed("Cached manifest differs from the pinned manifest");
     }
-  }, undefined, cacheOnly);
+  }, MAX_MANIFEST_BYTES, undefined, cacheOnly);
   return { manifest: parseManifestBytes(bytes), persisted };
 }
 
@@ -189,7 +230,7 @@ export async function loadPackManifest(source: PackSource, signal?: AbortSignal,
 export async function readCachedWasm(address: string, expectedHash?: string) {
   const entry = await cachedResponse(runtimeCache, address);
   if (!entry) throw modelNotReady();
-  const bytes = await entry.arrayBuffer();
+  const bytes = await readResponseBounded(entry, MAX_CACHED_WASM_BYTES, "Cached WASM");
   const digest = expectedHash ?? entry.headers.get("X-LocalATS-SHA256");
   if (!digest || await sha256(bytes) !== digest) throw integrityFailed("Cached WASM SHA-256 mismatch");
   return bytes;
@@ -206,11 +247,13 @@ export async function getCachedModelManifest(baseUrl: string, pinnedManifest?: M
   try {
     const cache = await globalThis.caches?.open("localats-v1-pack-metadata");
     const manifestResponse = pinnedManifest ? undefined : await cache?.match(url(baseUrl, "model_manifest.json"));
-    const manifest = validateManifest(pinnedManifest ?? parseManifestBytes(await manifestResponse!.arrayBuffer()));
+    const manifest = validateManifest(
+      pinnedManifest ?? parseManifestBytes(await readResponseBounded(manifestResponse!, MAX_MANIFEST_BYTES, "model_manifest.json")),
+    );
     if (manifest.tokenizerSha256) {
       const tokenizerResponse = await cache?.match(url(baseUrl, "tokenizer.json"));
       if (!tokenizerResponse) return undefined;
-      const tokenizerBytes = await tokenizerResponse.arrayBuffer();
+      const tokenizerBytes = await readResponseBounded(tokenizerResponse, MAX_TOKENIZER_BYTES, "tokenizer.json");
       if (await sha256(tokenizerBytes) !== manifest.tokenizerSha256) return undefined;
       parseTokenizerBytes(tokenizerBytes);
     }
@@ -328,7 +371,7 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
       const tokResult = await metadataBytes(baseUrl, "tokenizer.json", signal, async (raw) => {
         parseTokenizerBytes(raw);
         if (manifest.tokenizerSha256 && await sha256(raw) !== manifest.tokenizerSha256) throw new Error("Tokenizer SHA-256 mismatch");
-      }, manifest.tokenizerSha256, cacheOnly);
+      }, MAX_TOKENIZER_BYTES, manifest.tokenizerSha256, cacheOnly);
       data = tokResult.bytes;
       tokenizerPersisted = tokResult.persisted;
     } else throw new Error("Pass tokenizerJson, tokenizerBytes, or a model base URL");

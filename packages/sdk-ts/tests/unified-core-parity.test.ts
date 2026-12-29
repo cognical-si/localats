@@ -155,20 +155,61 @@ describe("unified Rust/WASM deterministic core parity", () => {
       await ats.dispose();
     }
 
-    // Astra M6: emoji surrogate pair UTF-16 offsets in standalone flaggedCopyHasIndependentEvidence
+    // Nested requirement mutation must be detected and downgrade coverageComplete to false.
+    const nestedMut = await extractJobRequirements(job, reader, tokenizer);
+    nestedMut[0] = { ...nestedMut[0]!, necessity: "preferred" };
+    const nestedAts = await createLocalATS({ backend: reader, jdOnlyBioPass: true });
+    try {
+      const report = await nestedAts.audit({
+        resume,
+        jobDescription: job,
+        evaluationDate: "2026-12-18",
+        preExtractedRequirements: nestedMut,
+      });
+      expect(report.documentDiagnostics.warnings).toContain("caller_supplied_requirements");
+      expect(report.documentDiagnostics.coverageComplete).toBe(false);
+    } finally {
+      nestedMut.preparedJob?.dispose();
+      await nestedAts.dispose();
+    }
+
+    // In-place nested property mutation must also be detected without mutating PreparedJob.
+    const inPlaceMut = await extractJobRequirements(job, reader, tokenizer);
+    inPlaceMut[0]!.necessity = "preferred";
+    const inPlaceAts = await createLocalATS({ backend: reader, jdOnlyBioPass: true });
+    try {
+      const report = await inPlaceAts.audit({
+        resume,
+        jobDescription: job,
+        evaluationDate: "2026-12-18",
+        preExtractedRequirements: inPlaceMut,
+      });
+      expect(report.documentDiagnostics.warnings).toContain("caller_supplied_requirements");
+      expect(report.documentDiagnostics.coverageComplete).toBe(false);
+      expect(inPlaceMut.preparedJob?.requirements[0]?.necessity).toBe("required");
+    } finally {
+      inPlaceMut.preparedJob?.dispose();
+      await inPlaceAts.dispose();
+    }
+
+    // UTF-16 surrogate pair offsets in standalone flaggedCopyHasIndependentEvidence (with and without kind)
     const quote = "😀 one two three COPY";
     const copyStart = quote.indexOf("COPY");
     expect(flaggedCopyHasIndependentEvidence(
       [{ quote, charStart: 0, charEnd: quote.length }],
       [{ quote: "COPY", charStart: copyStart, charEnd: quote.length }],
     )).toBe(false);
+    expect(flaggedCopyHasIndependentEvidence(
+      [{ quote, charStart: 0, charEnd: quote.length }],
+      [{ quote: "COPY", charStart: copyStart, charEnd: quote.length, kind: "verbatim" } as never],
+    )).toBe(false);
 
-    // Astra M8 / M9: >256 requirements in preview throws LocalAtsLimitError
+    // >256 requirements in preview throws LocalAtsLimitError
     const hugeJd = "Requirements:\n" + Array.from({ length: 260 }, (_, i) => `- Build service module ${i} with Python`).join("\n");
     expect(() => auditPreview({ resume, jobDescription: hugeJd, evaluationDate: "2026-12-18" }))
       .toThrow(LocalAtsLimitError);
 
-    // Astra H5 & H6: runReader rejects transposed support dims and missing mandatory null slot
+    // runReader rejects transposed support dims and missing mandatory null slot
     const fakeOrt = {
       Tensor: class {
         constructor(public type: string, public data: ArrayLike<number | bigint>, public dims: number[]) {}

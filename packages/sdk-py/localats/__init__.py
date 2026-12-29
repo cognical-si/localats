@@ -2,12 +2,14 @@
 from threading import RLock
 
 from . import _localats_core as _core  # noqa: F401
+from ._localats_core import CancellationToken, LimitExceededError
 from .types import AuditReportV1, Policy, ReaderBackend
 from .pipeline import audit as _audit, audit_preview, audit_resume, extract_job_requirements
 from .bpe_tokenizer import ByteLevelBpeTokenizer
 
 __version__ = "2.0.0"
 __all__ = ["LocalATS", "AuditReportV1", "ReaderBackend", "ByteLevelBpeTokenizer",
+           "CancellationToken", "LimitExceededError",
            "extract_job_requirements", "audit_resume", "audit_preview"]
 
 
@@ -52,17 +54,12 @@ class LocalATS:
         if jd_only_bio_pass is not None and type(jd_only_bio_pass) is not bool:
             raise ValueError("jd_only_bio_pass must be a boolean")
 
-        def check():
-            if cancellation is not None and cancellation():
-                raise InterruptedError("LocalATS audit cancelled")
-
         flag = self._jd_only_bio_pass if jd_only_bio_pass is None else jd_only_bio_pass
         with self._lock:
             if self._closed:
                 raise RuntimeError("LocalATS is disposed")
-            check()
             return _audit(self._backend, resume, job_description, evaluation_date,
-                          self._policy if policy is None else policy, check,
+                          self._policy if policy is None else policy, cancellation,
                           annotated_requirements=annotated_requirements, requirements=requirements,
                           pre_extracted_requirements=pre_extracted_requirements,
                           prepared_job=prepared_job,

@@ -2198,59 +2198,85 @@ fn analyze_skill_inner(
             }
         }
     } else {
-        // R19 `r18/alt1_0`: Handle unparenthesized mixed recognized + unrecognized OR alternatives
-        // (e.g., `"Experience with Python or COBOL"`) consistently with parenthesized OR branches
+        // Preserve mandatory conjunct clauses (`"Besides the mandatory 8 years of Python
+        // experience, CISSP or CISM is required."`) as `shared_groups` before splitting any
+        // unparenthesized `or` clause into mixed recognized/unrecognized branches, so a
+        // credential/unrecognized OR alternative can never waive a mandatory skill denial.
+        let peeled_req = peel_outer_parens(requirement);
+        let mandatory_clauses =
+            crate::guardrails::credential_guard::split_mandatory_clauses(peeled_req);
+        let mut mandatory_shared: Vec<Vec<VersionedSkillItem>> = Vec::new();
+        let mut or_clause_candidates: Vec<&str> = Vec::new();
+        if mandatory_clauses.len() >= 2 {
+            for clause in mandatory_clauses {
+                let clause_or = split_depth_zero_or(peel_outer_parens(clause));
+                if clause_or.len() >= 2 {
+                    or_clause_candidates.push(clause);
+                } else {
+                    mandatory_shared.extend(required_skill_groups_versioned(clause));
+                }
+            }
+        } else {
+            or_clause_candidates.push(peeled_req);
+        }
+        let deduped_mandatory_shared = dedup_skill_groups(mandatory_shared);
+
+        // Handle unparenthesized mixed recognized + unrecognized OR alternatives (e.g.,
+        // `"Experience with Python or COBOL"`) consistently with parenthesized OR branches
         // while keeping pure recognized OR requirements (`"Python or Rust"`) on the single-branch path.
-        let plain_or = split_depth_zero_or(peel_outer_parens(requirement));
         let mut mixed_parsed: Vec<SkillBranch> = Vec::new();
         let mut saw_recognized = false;
         let mut saw_unrecognized = false;
-        if plain_or.len() >= 2 && has_skill_alternative(requirement) {
-            for raw_arm in plain_or {
-                let arm_parts: Vec<&str> =
-                    if raw_arm.trim_end().ends_with(',') && !CONJUNCT_GAP_RE.is_match(raw_arm) {
-                        raw_arm
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    } else {
-                        vec![raw_arm]
-                    };
-                for b in arm_parts {
-                    let groups = required_skill_groups_versioned(b);
-                    let b_needs_prod = req_needs_prod || PRODUCTION_REQUIREMENT_RE.is_match(b);
-                    let b_needs_paid = req_needs_paid_or_work_tenure
-                        || PAID_OR_EMPLOYMENT_REQ_RE.is_match(b)
-                        || minimum_years(b).is_some();
-                    if groups.is_empty() {
-                        let (unrec, unrec_present) = unrecognized_branch_status(b);
-                        if unrec {
-                            saw_unrecognized = true;
+        if or_clause_candidates.len() == 1 && has_skill_alternative(or_clause_candidates[0]) {
+            let plain_or = split_depth_zero_or(peel_outer_parens(or_clause_candidates[0]));
+            if plain_or.len() >= 2 {
+                for raw_arm in plain_or {
+                    let arm_parts: Vec<&str> =
+                        if raw_arm.trim_end().ends_with(',') && !CONJUNCT_GAP_RE.is_match(raw_arm) {
+                            raw_arm
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        } else {
+                            vec![raw_arm]
+                        };
+                    for b in arm_parts {
+                        let groups = required_skill_groups_versioned(b);
+                        let b_needs_prod = req_needs_prod || PRODUCTION_REQUIREMENT_RE.is_match(b);
+                        let b_needs_paid = req_needs_paid_or_work_tenure
+                            || PAID_OR_EMPLOYMENT_REQ_RE.is_match(b)
+                            || minimum_years(b).is_some();
+                        if groups.is_empty() {
+                            let (unrec, unrec_present) = unrecognized_branch_status(b);
+                            if unrec {
+                                saw_unrecognized = true;
+                                mixed_parsed.push(SkillBranch {
+                                    groups: Vec::new(),
+                                    shared_set_idx: None,
+                                    needs_prod: b_needs_prod,
+                                    needs_paid: b_needs_paid,
+                                    unrecognized_only: true,
+                                    unrecognized_present: unrec_present,
+                                });
+                            }
+                        } else {
+                            saw_recognized = true;
                             mixed_parsed.push(SkillBranch {
-                                groups: Vec::new(),
+                                groups,
                                 shared_set_idx: None,
                                 needs_prod: b_needs_prod,
                                 needs_paid: b_needs_paid,
-                                unrecognized_only: true,
-                                unrecognized_present: unrec_present,
+                                unrecognized_only: false,
+                                unrecognized_present: false,
                             });
                         }
-                    } else {
-                        saw_recognized = true;
-                        mixed_parsed.push(SkillBranch {
-                            groups,
-                            shared_set_idx: None,
-                            needs_prod: b_needs_prod,
-                            needs_paid: b_needs_paid,
-                            unrecognized_only: false,
-                            unrecognized_present: false,
-                        });
                     }
                 }
             }
         }
         if saw_recognized && saw_unrecognized && mixed_parsed.len() >= 2 {
+            shared_groups = deduped_mandatory_shared;
             mixed_parsed
         } else {
             let single = required_skill_groups_versioned(requirement);

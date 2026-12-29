@@ -167,29 +167,28 @@ class Torch1BBackend:
     def load(self):
         if self.reader is not None:
             return
-        self.manifest, self.tokenizer = read_pack(self.directory, self.manifest_source, self.directory / "tokenizer.json")
-        if self.manifest["id"] not in ("localats-v1-1b-tech-en", "localats-v2-1b-tech-en") or not self.manifest["filename"].endswith(".safetensors"):
-            raise ValueError("Expected a LocalATS v1/v2 1B safetensors model manifest")
-        from ..router import DEFAULT_PACK_CATALOG, V2_PACK_CATALOG
-        from .pack import open_regular_file, read_verified_bytes
+        from .pack import (
+            MAX_CONFIG_BYTES,
+            read_bounded_bytes,
+            read_manifest,
+            read_verified_bytes,
+            verify_reserved_catalog_manifest,
+        )
         from hashlib import sha256 as _sha256
         import json as _json
 
-        catalog_match = next(
-            (p for cat in (V2_PACK_CATALOG, DEFAULT_PACK_CATALOG) for p in cat
-             if p.get("status") == "available"
-             and p.get("id") == self.manifest["id"]
-             and p.get("version") == self.manifest["version"]),
-            None,
+        manifest = read_manifest(self.directory, self.manifest_source)
+        if manifest["id"] not in ("localats-v1-1b-tech-en", "localats-v2-1b-tech-en") or not manifest["filename"].endswith(".safetensors"):
+            raise ValueError("Expected a LocalATS v1/v2 1B safetensors model manifest")
+        from_disk = not isinstance(self.manifest_source, dict)
+        catalog_match = verify_reserved_catalog_manifest(manifest, from_disk=from_disk)
+        effective_tok_bytes = catalog_match.get("tokenizerBytes") if catalog_match else None
+        self.manifest, self.tokenizer = read_pack(
+            self.directory,
+            manifest,
+            self.directory / "tokenizer.json",
+            tokenizer_bytes=effective_tok_bytes,
         )
-        if self.manifest_source is None and catalog_match is not None:
-            pinned_m = catalog_match["manifest"]
-            if (self.manifest.get("sha256") != pinned_m["sha256"]
-                    or self.manifest.get("bytes") != pinned_m["bytes"]
-                    or self.manifest.get("filename") != pinned_m["filename"]
-                    or (pinned_m.get("tokenizerSha256") is not None
-                        and self.manifest.get("tokenizerSha256") != pinned_m["tokenizerSha256"])):
-                raise ValueError("Manifest for known 1B model does not match pinned catalog digest")
 
         weights_path = self.directory / self.manifest["filename"]
         verified_weight_bytes = read_verified_bytes(weights_path, self.manifest)
@@ -203,8 +202,7 @@ class Torch1BBackend:
         if config_sha is not None and config_bytes is not None:
             raw_cfg = read_verified_bytes(config_path, {"bytes": config_bytes, "sha256": config_sha})
         else:
-            with open_regular_file(config_path) as (handle, _info):
-                raw_cfg = handle.read()
+            raw_cfg = read_bounded_bytes(config_path, MAX_CONFIG_BYTES, "Model config.json")
             if config_sha is not None and _sha256(raw_cfg).hexdigest() != config_sha:
                 raise ValueError("Model config.json SHA-256 mismatch")
         cfg_dict = _json.loads(raw_cfg.decode("utf-8"))

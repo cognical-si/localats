@@ -7424,7 +7424,7 @@ fn regression_suite_20_unified_core_and_credential_prefix_regressions() {
     let jd = "Required\n- Python experience\n- Rust experience";
     let mut b_4096 = MiniReader::new([6.0, 0.0, -4.0, -4.0]);
     b_4096.max_tokens = 4096;
-    let tok_fp = b_4096.tokenizer.fingerprint_sha256().to_string();
+    let tok_fp = b_4096.tokenizer.live_fingerprint_sha256();
     let prepared = extract_job_requirements(jd, &mut b_4096, None).unwrap();
     assert_eq!(prepared.extraction_max_tokens(), 4096);
     assert_eq!(prepared.tokenizer_sha256(), tok_fp);
@@ -7523,4 +7523,138 @@ fn regression_suite_20_unified_core_and_credential_prefix_regressions() {
         .warnings
         .iter()
         .any(|w| w == "hidden_text_detected"));
+
+    // Mandatory prefix obligations with credentials or eligibility criteria must never be waived
+    // by trailing credential alternatives, and explicit skill denials must survive.
+    for (req_quote, res_text) in [
+        (
+            "Besides the mandatory 8 years of Python experience under TS/SCI clearance, CISSP or CISM is required.",
+            "I have never used Python. Active CISSP.",
+        ),
+        (
+            "Besides the mandatory 8 years of Python experience, CISSP or CISM is required.",
+            "I have never used Python. Active CISM.",
+        ),
+    ] {
+        let rep = contradicted_client
+            .audit(
+                res_text,
+                &format!("Required\n- {req_quote}"),
+                "2026-12-28",
+                AuditOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(rep.findings[0].label, Label::Contradicted, "req={req_quote}");
+        assert!(
+            !rep.findings[0]
+                .trace
+                .rules_applied
+                .iter()
+                .any(|r| r == "credential_alternative_satisfied"),
+            "req={req_quote}"
+        );
+    }
+
+    // Non-keyword mandatory prefixes (US citizenship, valid passport) must not be dropped as benign.
+    let citizenship_rep = contradicted_client
+        .audit(
+            "Active CISSP. I have never used Python.",
+            "Required\n- US citizenship, CISSP or Python",
+            "2026-12-28",
+            AuditOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        !citizenship_rep.findings[0]
+            .trace
+            .rules_applied
+            .iter()
+            .any(|r| r == "credential_alternative_satisfied")
+    );
+
+    // Alternative skill-tenure shortfalls report qualifying branch years (3.0), not career years (6.0).
+    let alt_tl = parse_timeline(
+        "Experience\nBackend Engineer, Jan 2020 - Dec 2022\nBuilt Python services.\nSystems Engineer, Jan 2023 - Dec 2025\nBuilt Rust services.",
+        "2026-12-28",
+        false,
+    )
+    .unwrap();
+    let alt_res = tenure_guard(
+        Label::Supported,
+        "5 years of Python or 5 years of Rust",
+        &alt_tl,
+        &TenureContext {
+            resume: Some("Experience\nBackend Engineer, Jan 2020 - Dec 2022\nBuilt Python services.\nSystems Engineer, Jan 2023 - Dec 2025\nBuilt Rust services."),
+            required_skill_ids: None,
+            denied: false,
+        },
+    );
+    assert_eq!(alt_res.label, Label::Partial);
+    assert_eq!(alt_res.rule.as_deref(), Some("skill_tenure_shortfall"));
+    assert!(alt_res.duration.as_ref().unwrap().years <= 3.1);
+
+    // Preview must never award Supported for undated skill tenure, uncertain-layout short tenure,
+    // or unrelated scoped durations (sales management / people management on pure SWE resume).
+    let undated_preview = audit_preview(
+        "Experience\nBackend Engineer\nBuilt Python services in production.",
+        "Required\n- 5 years of Python experience",
+        "2026-12-28",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(undated_preview.findings[0].label, Label::Partial);
+
+    let uncertain_preview = audit_preview(
+        "Experience\nBackend Engineer, Jan 2025 - Dec 2025\nBuilt Python services in production.",
+        "Required\n- 5 years of Python experience",
+        "2026-12-28",
+        None,
+        Some(true),
+        None,
+    )
+    .unwrap();
+    assert_eq!(uncertain_preview.findings[0].label, Label::Partial);
+
+    let scoped_preview = audit_preview(
+        "Experience\nSenior Software Engineer, Jan 2020 - Dec 2025\nBuilt distributed backend services in production.",
+        "Required\n- 5 years of sales management\n- 5 years of people management",
+        "2026-12-28",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(scoped_preview
+        .findings
+        .iter()
+        .all(|f| f.label != Label::Supported));
+
+    // Mutating public special token IDs after extraction invalidates PreparedJob binding.
+    let mut b_mut_tok = MiniReader::new([6.0, 0.0, -4.0, -4.0]);
+    b_mut_tok.max_tokens = 4096;
+    b_mut_tok.tokenizer.cls_id = 99;
+    let mut c_mut_tok = LocalAts::new(b_mut_tok, Policy::Strict).unwrap();
+    assert!(c_mut_tok
+        .audit(
+            "Experience\nEngineer, Jan 2020 - Dec 2025\nBuilt Python and Rust systems.",
+            jd,
+            "2026-12-28",
+            AuditOptions {
+                prepared_job: Some(&prepared),
+                ..AuditOptions::default()
+            },
+        )
+        .is_err());
+
+    // O(N) performance check: many repeated comma clauses complete quickly without quadratic blowup.
+    let many_clauses = format!("{}CISSP or CISM required", "Python, ".repeat(1200));
+    let start = std::time::Instant::now();
+    let _ = credential_guard(Label::Supported, &many_clauses, "Active CISSP.");
+    assert!(
+        start.elapsed().as_millis() < 250,
+        "credential_guard took {:?} on 1200 clauses",
+        start.elapsed()
+    );
 }

@@ -166,6 +166,52 @@ class TestUnifiedCoreParity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "omitted required null evidence signal"):
             onnx_b.score(ReaderInput([1, 3, 3, 2, 3, 3, 3, 2], 4, [[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]))
 
+        # Malformed auxiliary null_evidence_prob must still be rejected even when evidence has width N+1.
+        class _BadAuxNullSession:
+            def run(self, _names, _feeds):
+                return {
+                    "req_bio_logits": [[[1.0, 0.0, 0.0, 0.0, 0.0] for _ in range(8)]],
+                    "support_logits": [[8.0, 0.0, 0.0, 0.0]],
+                    "evidence_logits": [[0.0] * 9],
+                    "null_evidence_prob": [0.2, float("nan")],
+                }
+
+        onnx_b.session = _BadAuxNullSession()
+        with self.assertRaisesRegex(ValueError, "Unexpected ONNX null_evidence_prob dimensions"):
+            onnx_b.score(ReaderInput([1, 3, 3, 2, 3, 3, 3, 2], 4, [[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]))
+
+        # Public CancellationToken is re-exported, callable, and cancels audits immediately.
+        import json
+        import localats
+        token = localats.CancellationToken()
+        self.assertFalse(token())
+        token.cancel()
+        self.assertTrue(token())
+        with LocalATS(backend=reader, jd_only_bio_pass=True) as sdk_cancel:
+            with self.assertRaises(InterruptedError):
+                sdk_cancel.audit(
+                    resume=resume,
+                    job_description=job,
+                    evaluation_date="2026-12-18",
+                    cancellation=token,
+                )
+
+        # Reversed token spans must be rejected across PyO3 helpers.
+        with self.assertRaisesRegex(ValueError, "must not exceed end"):
+            _core.plan_windows_json("abcd", json.dumps([{"id": 1, "start": 3, "end": 1}]), 10, 2)
+
+        # Reserved catalog manifest pinning rejects version spoofing and altered inference flags from disk.
+        from localats.backends.pack import verify_reserved_catalog_manifest
+        from localats.router import V2_PACK_CATALOG
+        avail_pack = next(p for p in V2_PACK_CATALOG if p["status"] == "available")
+        spoofed_ver = {**avail_pack["manifest"], "version": "2.0.1"}
+        with self.assertRaisesRegex(ValueError, "Unrecognized or unpinned version"):
+            verify_reserved_catalog_manifest(spoofed_ver, from_disk=True)
+        altered_flag = {**avail_pack["manifest"], "includeNullSlot": not avail_pack["manifest"].get("includeNullSlot", False)}
+        with self.assertRaisesRegex(ValueError, "does not match pinned catalog manifest"):
+            verify_reserved_catalog_manifest(altered_flag, from_disk=True)
+        self.assertIsNotNone(verify_reserved_catalog_manifest(avail_pack["manifest"], from_disk=True))
+
 
 if __name__ == "__main__":
     unittest.main()

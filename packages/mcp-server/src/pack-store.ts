@@ -245,8 +245,10 @@ export class ModelPackStore {
           const parsed = JSON.parse(raw.toString("utf8")) as { id?: unknown };
           if (typeof parsed?.id !== "string") throw integrityError();
           if (parsed.id !== pack.id) {
-            const knownOther = this.catalog.some((entry) => entry.id === parsed.id);
-            if (knownOther) throw new ToolError("MODEL_NOT_INSTALLED");
+            const knownAvailableOther = this.catalog.some(
+              (entry) => entry.status === "available" && entry.id === parsed.id && isDeepStrictEqual(parsed, entry.manifest),
+            );
+            if (knownAvailableOther) throw new ToolError("MODEL_NOT_INSTALLED");
             throw integrityError();
           }
         } finally {

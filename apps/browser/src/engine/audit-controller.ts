@@ -1,4 +1,4 @@
-import { PackLoadError } from "@cognical/localats/browser";
+import { LocalAtsLimitError, PackLoadError } from "@cognical/localats/browser";
 import { resolveModelPack, V2_PACK_CATALOG } from "@cognical/localats/catalog";
 import type { AvailablePack, RoutingDecision } from "@cognical/localats/catalog";
 import type { AuditReportV1 } from "@cognical/localats";
@@ -33,6 +33,7 @@ export const handleInput = {
 const messages = {
   MODEL_NOT_READY: "Open Model and select Download pack.",
   MODEL_INTEGRITY_FAILED: "The cached model could not be verified.",
+  FILE_LIMIT_EXCEEDED: "The job description or resume exceeds LocalATS safety limits.",
   PARSE_FAILED: "Provide valid audit input.",
   CONFLICT_HUMAN_WORK: "Finish or clear the current work before starting an agent audit.",
   ACCESS_DENIED: "The requested report is unavailable.",
@@ -202,7 +203,13 @@ export class AuditController {
         return error("CANCELLED");
       }
       this.setState("error");
-      return error(failure instanceof PackLoadError ? failure.code : "MODEL_INTEGRITY_FAILED");
+      return error(
+        failure instanceof PackLoadError
+          ? failure.code
+          : failure instanceof LocalAtsLimitError
+            ? "FILE_LIMIT_EXCEEDED"
+            : "MODEL_INTEGRITY_FAILED",
+      );
     }
   }
 

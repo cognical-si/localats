@@ -22,13 +22,27 @@ function identityFor(pack: LoadedPack, options: WorkerOptions, runtime: string):
   return { modelId: pack.manifest.id, modelVersion: pack.manifest.version, modelSha256: pack.manifest.sha256,
     tokenizerSha256: pack.tokenizerSha256, executionProfileId: executionProfileId(max, window, overlap, policy, pack.manifest.version), runtime };
 }
-function inferenceFingerprint(manifest: ModelManifest, options: WorkerOptions): string {
+async function digestBytes(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+  const view = bytes instanceof Uint8Array
+    ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    : bytes;
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", view as ArrayBuffer);
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function inferenceFingerprint(manifest: ModelManifest, options: WorkerOptions): Promise<string> {
   const effectiveJdOnly = options.jdOnlyBioPass ?? (manifest.jdOnlyBio === true || manifest.jdOnlyBioPass === true);
+  const wasmBinarySha256 = options.wasmBinary ? await digestBytes(options.wasmBinary) : null;
   return JSON.stringify({
     jdOnlyBio: effectiveJdOnly,
     includeNullSlot: manifest.includeNullSlot === true,
     supportHeadType: manifest.supportHeadType ?? "flat",
     calibration: manifest.calibration,
+    cacheOnly: options.cacheOnly === true,
+    wasmSha256: options.wasmSha256 ?? null,
+    wasmGzipUrl: options.wasmGzipUrl ?? null,
+    wasmPaths: options.wasmPaths ?? null,
+    wasmBinarySha256,
   });
 }
 
@@ -77,7 +91,8 @@ export class WorkerSession {
       const { pack, wasm } = await this.prepare(options.model, options, progress, signal);
       signal.throwIfAborted();
       const previous = this.resident;
-      const nextInferenceConfig = inferenceFingerprint(pack.manifest, options);
+      const nextInferenceConfig = await inferenceFingerprint(pack.manifest, options);
+      signal.throwIfAborted();
       if (previous?.requestedRuntime === requestedRuntime && previous.pdfWorkerUrl === options.pdfWorkerUrl
         && previous.jdOnlyBioPass === options.jdOnlyBioPass
         && previous.inferenceConfig === nextInferenceConfig

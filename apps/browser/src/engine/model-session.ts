@@ -1,4 +1,11 @@
-import { checkCachedBrowserPack, getCachedModelManifest, openBrowserWorker, PackLoadError } from "@cognical/localats/browser";
+import {
+  checkCachedBrowserPack,
+  CORE_WASM_BYTES,
+  CORE_WASM_SHA256,
+  getCachedModelManifest,
+  openBrowserWorker,
+  PackLoadError,
+} from "@cognical/localats/browser";
 import type { BrowserWorker } from "@cognical/localats/browser";
 import { LOCALATS_V2_EXECUTION_PROFILE, V2_PACK_CATALOG } from "@cognical/localats/catalog";
 import type { AvailablePack } from "@cognical/localats/catalog";
@@ -52,20 +59,51 @@ function browserWorker() {
   return worker;
 }
 
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function queryControllingShellInfo(): Promise<{ shell: string; assets: string[] } | undefined> {
+  const controller = navigator.serviceWorker?.controller;
+  if (!controller || typeof MessageChannel === "undefined") return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => {
+      channel.port1.onmessage = null;
+      resolve(undefined);
+    }, 1500);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      if (data && typeof data.shell === "string" && Array.isArray(data.assets)) {
+        resolve({ shell: data.shell, assets: data.assets });
+      } else {
+        resolve(undefined);
+      }
+    };
+    try {
+      controller.postMessage({ type: "localats-shell-info" }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(undefined);
+    }
+  });
+}
+
 async function coreWasmShellCached(): Promise<boolean> {
   if (!import.meta.env.PROD) return true;
   if (!navigator.serviceWorker?.controller || typeof caches === "undefined") return false;
   try {
-    const names = await caches.keys();
-    for (const name of names) {
-      if (!name.startsWith("localats-shell-")) continue;
-      const cache = await caches.open(name);
-      const keys = await cache.keys();
-      if (keys.some((req) => /\/assets\/core_bg-[\w-]+\.wasm$/.test(new URL(req.url).pathname))) {
-        return true;
-      }
-    }
-    return false;
+    const info = await queryControllingShellInfo();
+    if (!info || !info.shell.startsWith("localats-shell-")) return false;
+    const coreAsset = info.assets.find((asset) => /^\/assets\/core_bg-[\w-]+\.wasm$/.test(asset));
+    if (!coreAsset) return false;
+    const cache = await caches.open(info.shell);
+    const response = await cache.match(coreAsset);
+    if (!response || !response.ok) return false;
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== CORE_WASM_BYTES) return false;
+    return await sha256Hex(bytes) === CORE_WASM_SHA256;
   } catch {
     return false;
   }
@@ -93,7 +131,7 @@ export async function modelSessionState() {
     supportedLanguages: pack.languages, supportedSegments: pack.segments,
     offlineReady: shellReady, cacheLocationKind: "default",
     loaded: !!identity, loading: !!loading, verifiedCached,
-    durable: identity ? durable : shellReady, neuralReady: verifiedCached && !loading,
+    durable: shellReady && (identity ? durable : true), neuralReady: verifiedCached && !loading,
     lastAuditEngine,
   };
 }

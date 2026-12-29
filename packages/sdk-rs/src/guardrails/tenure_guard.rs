@@ -2179,7 +2179,7 @@ pub fn tenure_guard(
                     TenureGuardResult {
                         label: Label::Partial,
                         duration: Some(DurationInfo {
-                            years: timeline.career_years,
+                            years: (b_years * 10.0).round() / 10.0,
                             required: b_min,
                             timeline_confidence: timeline.confidence,
                         }),
@@ -2198,7 +2198,7 @@ pub fn tenure_guard(
                     TenureGuardResult {
                         label: Label::Partial,
                         duration: Some(DurationInfo {
-                            years: timeline.career_years,
+                            years: 0.0,
                             required: b_min,
                             timeline_confidence: timeline.confidence,
                         }),
@@ -2438,7 +2438,11 @@ pub fn tenure_guard(
                             if !any_unversioned_branch_present_in_work {
                                 return TenureGuardResult {
                                     label: Label::Partial,
-                                    duration: Some(duration),
+                                    duration: Some(DurationInfo {
+                                        years: 0.0,
+                                        required: minimum,
+                                        timeline_confidence: confidence,
+                                    }),
                                     rule: Some("skill_tenure_shortfall".to_string()),
                                 };
                             }
@@ -2497,7 +2501,11 @@ pub fn tenure_guard(
                             if matched_any && all_capped && (total_capped_months / 12.0) < minimum {
                                 return TenureGuardResult {
                                     label: Label::Partial,
-                                    duration: Some(duration),
+                                    duration: Some(DurationInfo {
+                                        years: ((total_capped_months / 12.0) * 10.0).round() / 10.0,
+                                        required: minimum,
+                                        timeline_confidence: confidence,
+                                    }),
                                     rule: Some("skill_tenure_shortfall".to_string()),
                                 };
                             }
