@@ -47,19 +47,30 @@ export function startRuntimeStatus(models?: ModelLoader) {
     if (navigator.serviceWorker.controller) {
       swReady = true;
       refresh();
-      return;
     }
-    void navigator.serviceWorker.register("/sw.js", { updateViaCache: "all" }).then(async (registration) => {
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      swReady = Boolean(navigator.serviceWorker.controller);
+      failed = false;
+      refresh();
+    });
+    void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then(async (registration) => {
       const worker = registration.installing;
       worker?.addEventListener("statechange", () => {
-        if (worker.state === "redundant" && !registration.active) {
+        if (worker.state === "redundant" && !registration.active && !navigator.serviceWorker.controller) {
           failed = true;
           render();
         }
       });
       await navigator.serviceWorker.ready;
-      swReady = true;
-      refresh();
-    }).catch(() => { failed = true; render(); });
+      if (navigator.serviceWorker.controller) {
+        swReady = true;
+        refresh();
+      }
+    }).catch(() => {
+      if (!navigator.serviceWorker.controller) {
+        failed = true;
+        render();
+      }
+    });
   }
 }

@@ -3,7 +3,10 @@ import { createLocalATS, DEFAULT_PACK_CATALOG } from "../src/index.js";
 import { checkCachedBrowserPack } from "../src/browser.js";
 import { createLocalATS as createNodeATS } from "../src/node.js";
 import { createBrowserBackend, prepareBrowserPack } from "../src/runtime/onnx-browser.js";
-import { cacheWasm, loadPack, sha256 } from "../src/runtime/pack-store.js";
+import { cacheWasm, loadPack, pruneStaleBrowserPacks, sha256 } from "../src/runtime/pack-store.js";
+import { CORE_WASM_BYTES } from "../src/core/integrity.js";
+import { loadVerifiedCoreWasm } from "../src/core/loader.browser.js";
+import { readFileSync } from "node:fs";
 import { runReader } from "../src/runtime/onnx-reader.js";
 import type { ModelManifest } from "../src/index.js";
 import type { Ort, OrtSession } from "../src/runtime/onnx-reader.js";
@@ -170,4 +173,71 @@ it("rejects a worker acknowledgement for a different execution profile", async (
   const worker = openBrowserWorker();
   await expect(worker.load({ model: { manifest } })).rejects.toThrow("Invalid browser model session identity");
   expect(terminate).toHaveBeenCalledOnce();
+});
+
+it("accepts compressed Content-Length on core_bg.wasm when Content-Encoding is set and rejects uncompressed mismatches", async () => {
+  const realWasm = readFileSync(new URL("../src/core/generated/core_bg.wasm", import.meta.url));
+  expect(realWasm.byteLength).toBe(CORE_WASM_BYTES);
+
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(realWasm, {
+    status: 200,
+    headers: { "Content-Encoding": "br", "Content-Length": "750000" },
+  })));
+  const loaded = await loadVerifiedCoreWasm();
+  expect(loaded.byteLength).toBe(CORE_WASM_BYTES);
+
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(realWasm, {
+    status: 200,
+    headers: { "Content-Length": "750000" },
+  })));
+  await expect(loadVerifiedCoreWasm()).rejects.toThrow("failed size or magic validation");
+});
+
+it("prunes orphaned older packs from OPFS and CacheStorage while preserving the active pack", async () => {
+  const pack = DEFAULT_PACK_CATALOG[0];
+  if (pack.status !== "available") throw new Error("Missing fixture pack");
+  const keepKey = `${pack.manifest.id}-${pack.manifest.sha256}`;
+  const staleOpfs = `localats-v1-32m-tech-en-${"0".repeat(64)}`;
+  const opfsEntries = new Set([keepKey, staleOpfs, "unrelated-user-file.txt"]);
+  const removedOpfs: string[] = [];
+  vi.stubGlobal("navigator", {
+    storage: {
+      getDirectory: async () => ({
+        async *keys() {
+          for (const name of opfsEntries) yield name;
+        },
+        async removeEntry(name: string) {
+          removedOpfs.push(name);
+          opfsEntries.delete(name);
+        },
+      }),
+    },
+  });
+
+  const keepBase = "https://models.localats.com/localats-v2-24m-tech-en";
+  const staleBase = "https://models.localats.com/localats-v1-32m-tech-en";
+  const store = new Map<string, Set<string>>([
+    ["localats-v1-packs", new Set([`${keepBase}/${keepKey}`, `${staleBase}/${staleOpfs}`])],
+    ["localats-v1-pack-metadata", new Set([
+      `${keepBase}/model_manifest.json`,
+      `${keepBase}/tokenizer.json`,
+      `${staleBase}/model_manifest.json`,
+      `${staleBase}/tokenizer.json`,
+    ])],
+  ]);
+  vi.stubGlobal("caches", {
+    open: async (name: string) => ({
+      keys: async () => Array.from(store.get(name) ?? []).map((u) => ({ url: u })),
+      delete: async (req: { url: string }) => store.get(name)?.delete(req.url) ?? false,
+    }),
+  });
+
+  await pruneStaleBrowserPacks(keepBase, pack.manifest);
+  expect(removedOpfs).toEqual([staleOpfs]);
+  expect(Array.from(opfsEntries).sort()).toEqual([keepKey, "unrelated-user-file.txt"].sort());
+  expect(Array.from(store.get("localats-v1-packs")!)).toEqual([`${keepBase}/${keepKey}`]);
+  expect(Array.from(store.get("localats-v1-pack-metadata")!).sort()).toEqual([
+    `${keepBase}/model_manifest.json`,
+    `${keepBase}/tokenizer.json`,
+  ]);
 });

@@ -249,6 +249,7 @@
   "onnxUse": "Runs the model in the browser.",
   "onnxThirdParty": "Bundled third-party notices",
   "interUse": "The interface typeface.",
+  "fflateUse": "Reads compressed DOCX files and runtime bundles.",
   "onetUse": "Occupational concepts behind the technology skill catalog, which LocalATS curated and normalized.",
   "weightsTitle": "Model weights",
   "weightsBody": "The LocalATS v2 24M browser model (localats-v2-24m-tech-en) is Apache-2.0. The commercial 68M CPU Pro and 1B server models are CC BY-NC 4.0 for non-commercial use; commercial use requires commercial terms.",

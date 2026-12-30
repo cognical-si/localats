@@ -8,6 +8,7 @@ self.addEventListener("install", (event) => {
     for (let start = 0; start < ASSETS.length; start += 8) {
       await cache.addAll(ASSETS.slice(start, start + 8));
     }
+    await self.skipWaiting();
   }));
 });
 

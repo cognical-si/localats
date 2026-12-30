@@ -452,3 +452,62 @@ export async function loadPack(source: PackSource, progress?: Progress, signal?:
 }
 
 export type LoadedPack = Awaited<ReturnType<typeof loadPack>>;
+
+const opfsPackPattern = /^localats-v[12]-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{64}$/;
+
+/** Best-effort cleanup of older LocalATS model packs and metadata left in OPFS or CacheStorage
+ * after a newer pack has been verified and durably saved. Never throws. */
+export async function pruneStaleBrowserPacks(keepBaseUrl: string, keepManifest: ModelManifest): Promise<void> {
+  const keepKey = `${keepManifest.id}-${keepManifest.sha256}`;
+  let keepWeightUrl: string | undefined;
+  let keepManifestUrl: string | undefined;
+  let keepTokenizerUrl: string | undefined;
+  try {
+    keepWeightUrl = url(keepBaseUrl, keepKey);
+    keepManifestUrl = url(keepBaseUrl, "model_manifest.json");
+    keepTokenizerUrl = url(keepBaseUrl, "tokenizer.json");
+  } catch {
+    return;
+  }
+
+  const dir = await globalThis.navigator?.storage?.getDirectory?.().catch(() => undefined);
+  const iterable = dir as (FileSystemDirectoryHandle & {
+    keys?: () => AsyncIterableIterator<string>;
+  }) | undefined;
+  if (dir && typeof iterable?.keys === "function") {
+    try {
+      const stale: string[] = [];
+      for await (const name of iterable.keys()) {
+        if (name !== keepKey && opfsPackPattern.test(name)) stale.push(name);
+      }
+      await Promise.all(stale.map((name) => dir.removeEntry(name).catch(() => undefined)));
+    } catch {
+      // Ignore storage iteration failures on unsupported browsers.
+    }
+  }
+
+  if (globalThis.caches) {
+    try {
+      const packs = await globalThis.caches.open(weightsCache);
+      const requests = await packs.keys();
+      await Promise.all(
+        requests
+          .filter((request) => request.url !== keepWeightUrl)
+          .map((request) => packs.delete(request).catch(() => undefined)),
+      );
+    } catch {
+      // Ignore CacheStorage cleanup errors.
+    }
+    try {
+      const metadata = await globalThis.caches.open(metadataCache);
+      const requests = await metadata.keys();
+      await Promise.all(
+        requests
+          .filter((request) => request.url !== keepManifestUrl && request.url !== keepTokenizerUrl)
+          .map((request) => metadata.delete(request).catch(() => undefined)),
+      );
+    } catch {
+      // Ignore CacheStorage cleanup errors.
+    }
+  }
+}

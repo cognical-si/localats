@@ -8,7 +8,9 @@ function toHex(buffer: ArrayBuffer): string {
 
 async function readExactBounded(response: Response, expectedBytes: number): Promise<Uint8Array<ArrayBuffer>> {
   const declared = response.headers.get("Content-Length");
-  if (declared !== null) {
+  const encoding = response.headers.get("Content-Encoding");
+  const isIdentity = !encoding || encoding.trim().toLowerCase() === "identity";
+  if (declared !== null && isIdentity) {
     const parsed = Number(declared);
     if (Number.isFinite(parsed) && parsed !== expectedBytes) {
       throw new Error("LocalATS deterministic WASM core failed size or magic validation");

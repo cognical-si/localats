@@ -5,6 +5,7 @@ import {
   getCachedModelManifest,
   openBrowserWorker,
   PackLoadError,
+  pruneStaleBrowserPacks,
 } from "@cognical/localats/browser";
 import type { BrowserWorker } from "@cognical/localats/browser";
 import { LOCALATS_V2_EXECUTION_PROFILE, V2_PACK_CATALOG } from "@cognical/localats/catalog";
@@ -219,7 +220,10 @@ async function startLoad(cacheOnly: boolean, signal?: AbortSignal, progress?: Pr
       }, signal, progress);
       signal?.throwIfAborted();
       identity = result.identity;
-      durable = result.persisted && (!import.meta.env.PROD || (Boolean(navigator.serviceWorker?.controller) && await offlinePackVerified()));
+      durable = result.persisted;
+      if (!cacheOnly && result.persisted) {
+        void pruneStaleBrowserPacks(baseUrl, pack.manifest).catch(() => undefined);
+      }
       return { persisted: durable };
     } catch (error) {
       // A failed load must not leave a seemingly usable old load ID in the app.

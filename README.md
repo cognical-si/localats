@@ -214,7 +214,7 @@ Your résumé is nobody's business but yours.
 
 - **Nothing is uploaded.** Reading, matching and scoring all happen on your device.
 - **One download.** The model comes from `models.localats.com`, and it's verified before use.
-- **You choose the folders.** The command line and MCP server open only what you allow, up to 25 MB per file.
+- **You choose the folders.** The command line and MCP server open only what you allow, up to 25 MiB per file.
 - **Quiet by default.** Terminal results leave out résumé text and filenames unless you ask for them.
 
 <p>
