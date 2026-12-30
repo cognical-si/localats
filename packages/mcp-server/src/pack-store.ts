@@ -131,13 +131,75 @@ async function syncDir(path: string) {
   }
 }
 
-async function download(fetcher: typeof fetch, url: URL, path: string, asset: Asset, signal?: AbortSignal) {
-  const result = await fetcher(url, { redirect: "error", credentials: "omit", signal, headers: { "Accept-Encoding": "identity" } });
-  if (!result.ok || result.redirected || !result.body) {
-    await result.body?.cancel().catch(() => undefined);
-    throw integrityError();
+function isHuggingFaceAuthHost(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  return host === "huggingface.co" || host === "hf.co";
+}
+
+function isHuggingFaceDownloadHost(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  return isHuggingFaceAuthHost(url) || host.endsWith(".huggingface.co") || host.endsWith(".hf.co");
+}
+
+function resolveHfToken(override?: string): string | undefined {
+  const raw = override !== undefined ? override : (process.env.HF_TOKEN ?? process.env.HUGGING_FACE_HUB_TOKEN);
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+const MAX_HF_REDIRECTS = 2;
+
+async function fetchAsset(fetcher: typeof fetch, url: URL, signal?: AbortSignal, hfToken?: string): Promise<Response> {
+  const allowHfRedirects = isHuggingFaceDownloadHost(url);
+  let current = url;
+  for (let hop = 0; hop <= (allowHfRedirects ? MAX_HF_REDIRECTS : 0); hop += 1) {
+    const headers: Record<string, string> = { "Accept-Encoding": "identity" };
+    if (hfToken && isHuggingFaceAuthHost(current)) {
+      headers.Authorization = `Bearer ${hfToken}`;
+    }
+    const result = await fetcher(current, {
+      redirect: allowHfRedirects ? "manual" : "error",
+      credentials: "omit",
+      signal,
+      headers,
+    });
+    if (allowHfRedirects && [301, 302, 303, 307, 308].includes(result.status)) {
+      await result.body?.cancel().catch(() => undefined);
+      const location = result.headers.get("location");
+      if (!location || hop === MAX_HF_REDIRECTS) throw integrityError();
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        throw integrityError();
+      }
+      if (next.protocol !== "https:" || !isHuggingFaceDownloadHost(next)) throw integrityError();
+      current = next;
+      continue;
+    }
+    if (result.status === 401 || result.status === 403) {
+      await result.body?.cancel().catch(() => undefined);
+      throw new ToolError("ACCESS_DENIED");
+    }
+    if (!result.ok || result.redirected || !result.body) {
+      await result.body?.cancel().catch(() => undefined);
+      throw integrityError();
+    }
+    return result;
   }
-  const reader = result.body.getReader();
+  throw integrityError();
+}
+
+async function download(
+  fetcher: typeof fetch,
+  url: URL,
+  path: string,
+  asset: Asset,
+  signal?: AbortSignal,
+  hfToken?: string,
+) {
+  const result = await fetchAsset(fetcher, url, signal, hfToken);
+  const reader = result.body!.getReader();
   const digest = createHash("sha256");
   let length = 0;
   try {
@@ -166,10 +228,11 @@ export class ModelPackStore {
   private readonly config: PackStoreConfig;
   private readonly catalog: PackCatalog;
   private readonly fetcher: typeof fetch;
+  private readonly hfToken?: string;
 
   constructor(config: PackStoreConfig, {
-    catalog = MCP_PACK_CATALOG, fetcher = globalThis.fetch,
-  }: { catalog?: PackCatalog; fetcher?: typeof fetch } = {}) {
+    catalog = MCP_PACK_CATALOG, fetcher = globalThis.fetch, hfToken,
+  }: { catalog?: PackCatalog; fetcher?: typeof fetch; hfToken?: string } = {}) {
     validatePackCatalog(catalog);
     this.catalog = structuredClone(catalog);
     this.config = {
@@ -177,6 +240,7 @@ export class ModelPackStore {
       modelBaseUrl: httpsBaseUrl(config.modelBaseUrl),
     };
     this.fetcher = fetcher;
+    this.hfToken = resolveHfToken(hfToken);
   }
 
   get cacheLocationKind() { return this.config.cacheLocationKind; }
@@ -340,7 +404,7 @@ export class ModelPackStore {
       staging = await mkdtemp(join(parent, ".stage-"));
       for (const asset of assets(pack)) {
         const url = new URL(`${pack.id}/${asset.name}`, this.config.modelBaseUrl);
-        await download(this.fetcher, url, join(staging, asset.name), asset, signal);
+        await download(this.fetcher, url, join(staging, asset.name), asset, signal, this.hfToken);
       }
       const identity = identityFor(pack);
       await writePrivate(join(staging, MANIFEST_NAME), JSON.stringify(pack.manifest));

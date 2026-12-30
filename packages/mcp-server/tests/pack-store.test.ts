@@ -252,3 +252,81 @@ it("accepts v2 ONNX packs and preserves v1.1 compatibility through the default M
     runtime: "node-cpu",
   });
 });
+
+it("sends HF_TOKEN only to Hugging Face hosts, follows validated HF CDN redirects without forwarding auth, and maps 401/403 to ACCESS_DENIED", async () => {
+  const fixture = packFixture();
+  const seen: { url: string; auth: string | undefined; redirect: RequestRedirect | undefined }[] = [];
+  const hfConfig = {
+    ...packConfig(scratch.path),
+    modelBaseUrl: "https://huggingface.co/cognical/localats-v2-68m-tech-en/resolve/main/",
+  };
+  const fetcher = vi.fn<typeof fetch>(async (url, options) => {
+    const href = String(url);
+    const headers = (options?.headers ?? {}) as Record<string, string>;
+    seen.push({ url: href, auth: headers.Authorization, redirect: options?.redirect });
+    if (href.startsWith("https://huggingface.co/") && href.endsWith(".onnx")) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://cas-bridge.xethub.hf.co/lfs/localats-v1-fixture.onnx?sig=ok" },
+      });
+    }
+    return localDownload(fixture)(url);
+  });
+
+  const hfStore = new ModelPackStore(hfConfig, { catalog: [fixture.pack], fetcher, hfToken: "hf_test_secret_token" });
+  await expect(hfStore.installPack(fixture.pack.id)).resolves.toMatchObject({ modelId: fixture.pack.id });
+  expect(seen).toEqual([
+    {
+      url: "https://huggingface.co/cognical/localats-v2-68m-tech-en/resolve/main/localats-v1-fixture/localats-v1-fixture.onnx",
+      auth: "Bearer hf_test_secret_token",
+      redirect: "manual",
+    },
+    {
+      url: "https://cas-bridge.xethub.hf.co/lfs/localats-v1-fixture.onnx?sig=ok",
+      auth: undefined,
+      redirect: "manual",
+    },
+    {
+      url: "https://huggingface.co/cognical/localats-v2-68m-tech-en/resolve/main/localats-v1-fixture/tokenizer.json",
+      auth: "Bearer hf_test_secret_token",
+      redirect: "manual",
+    },
+  ]);
+
+  // Never send HF_TOKEN to non-Hugging Face hosts
+  const nonHfAuth: (string | undefined)[] = [];
+  const nonHfStore = new ModelPackStore(packConfig(join(scratch.path, "other")), {
+    catalog: [fixture.pack],
+    hfToken: "hf_test_secret_token",
+    fetcher: async (url, options) => {
+      nonHfAuth.push(((options?.headers ?? {}) as Record<string, string>).Authorization);
+      return localDownload(fixture)(url);
+    },
+  });
+  await nonHfStore.installPack(fixture.pack.id);
+  expect(nonHfAuth).toEqual([undefined, undefined]);
+
+  // Reject redirects off Hugging Face domains
+  const badRedirectStore = new ModelPackStore(
+    { ...hfConfig, modelDirectory: join(scratch.path, "bad-redirect") },
+    {
+      catalog: [fixture.pack],
+      hfToken: "hf_test_secret_token",
+      fetcher: async () => new Response(null, { status: 302, headers: { location: "https://evil.example.test/x.onnx" } }),
+    },
+  );
+  await expect(badRedirectStore.installPack(fixture.pack.id)).rejects.toMatchObject({ code: "MODEL_INTEGRITY_FAILED" });
+
+  // Map 401/403 from gated repos to ACCESS_DENIED without leaking token
+  for (const status of [401, 403]) {
+    const gatedStore = new ModelPackStore(
+      { ...hfConfig, modelDirectory: join(scratch.path, `gated-${status}`) },
+      {
+        catalog: [fixture.pack],
+        hfToken: "hf_test_secret_token",
+        fetcher: async () => new Response("Unauthorized", { status }),
+      },
+    );
+    await expect(gatedStore.installPack(fixture.pack.id)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+  }
+});
