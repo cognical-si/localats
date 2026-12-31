@@ -234,7 +234,8 @@ it("packs both npm packages with their built public entry points and only expect
     if (result.error) throw result.error;
     expect(result.status, result.stderr).toBe(0);
     const [archive] = JSON.parse(result.stdout);
-    expect(archive.version).toBe("2.0.0");
+    const pkgManifest = JSON.parse(await readFile(join(cwd, "package.json"), "utf8")) as { version: string };
+    expect(archive.version).toBe(pkgManifest.version);
     expect((await stat(join(scratch.path, archive.filename))).size).toBe(archive.size);
     expect(archive.size).toBeLessThan(2_000_000);
     const files = new Map<string, { mode: number }>(archive.files.map((file: { path: string; mode: number }) => [file.path, file]));
@@ -242,13 +243,12 @@ it("packs both npm packages with their built public entry points and only expect
       .filter((entry) => entry.isFile())
       .map((entry) => relative(cwd, join(entry.parentPath, entry.name)).split(sep).join("/"));
     expect([...files.keys()].filter((file) => file.startsWith("dist/")).sort()).toEqual(builtFiles.sort());
-    for (const file of ["LICENSE", "package.json", ...entries.flatMap((entry) => [`dist/${entry}.js`, `dist/${entry}.d.ts`])]) {
+    for (const file of ["LICENSE", "README.md", "package.json", ...entries.flatMap((entry) => [`dist/${entry}.js`, `dist/${entry}.d.ts`])]) {
       expect(files.has(file), file).toBe(true);
     }
     if (archive.name === "@cognical/localats-mcp") {
       expect(files.get("dist/localats-cli.js")!.mode & 0o111).toBe(0o111);
       expect(files.get("dist/server-cli.js")!.mode & 0o111).toBe(0o111);
-      expect(files.has("README.md")).toBe(true);
     }
     expect([...files.keys()].filter((file) => !file.startsWith("dist/"))).toEqual(
       [...files.keys()].filter((file) => ["LICENSE", "package.json", "README.md"].includes(file)),

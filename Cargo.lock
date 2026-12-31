@@ -367,7 +367,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "localats"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "cap-primitives",
  "clap",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "localats-python"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "localats",
  "pyo3",

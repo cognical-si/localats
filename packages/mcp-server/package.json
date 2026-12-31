@@ -1,6 +1,9 @@
 {
   "name": "@cognical/localats-mcp",
-  "version": "2.0.0",
+  "version": "2.0.1",
+  "description": "Local stdio MCP server and CLI for offline, evidence-grounded resume auditing",
+  "homepage": "https://localats.com",
+  "keywords": ["localats", "mcp", "ats", "resume", "job-description", "onnx", "offline", "cli"],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -13,7 +16,8 @@
   },
   "files": [
     "dist",
-    "LICENSE"
+    "LICENSE",
+    "README.md"
   ],
   "bin": {
     "localats-mcp": "./dist/server-cli.js",
@@ -25,7 +29,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@cognical/localats": "2.0.0",
+    "@cognical/localats": "2.0.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "onnxruntime-node": "1.22.0",
     "pdfjs-dist": "^6.5.438",

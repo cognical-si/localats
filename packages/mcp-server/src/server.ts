@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -27,8 +28,10 @@ function toolResult(payload: Record<string, unknown>, isError = false): CallTool
   };
 }
 
+const { version: SERVER_VERSION } = createRequire(import.meta.url)("../package.json") as { version: string };
+
 export function createLocalAtsServer(getService: () => Promise<LocalAtsService>) {
-  const server = new McpServer({ name: "localats-mcp", version: "2.0.0" }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: "localats-mcp", version: SERVER_VERSION }, { capabilities: { tools: {} } });
   let inFlight = 0;
 
   // Use the SDK request handlers so validation failures also use the exact

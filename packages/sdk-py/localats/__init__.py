@@ -7,7 +7,7 @@ from .types import AuditReportV1, Policy, ReaderBackend
 from .pipeline import audit as _audit, audit_preview, audit_resume, extract_job_requirements
 from .bpe_tokenizer import ByteLevelBpeTokenizer
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 __all__ = ["LocalATS", "AuditReportV1", "ReaderBackend", "ByteLevelBpeTokenizer",
            "CancellationToken", "LimitExceededError",
            "extract_job_requirements", "audit_resume", "audit_preview"]

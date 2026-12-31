@@ -85,7 +85,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "localats"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "libc",
  "regex",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "localats-wasm"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "localats",
  "serde",

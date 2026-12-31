@@ -215,8 +215,8 @@ jobs:
           "$PY" -m pip install --no-deps packages/sdk-py/dist-py/*.whl
           "$PY" -m pip install jsonschema
           "$PY" -c "import localats, localats._localats_core as core; print('Loaded:', core.__file__)"
-          wheel_path="$(ls packages/sdk-py/dist-py/*.whl | head -n 1)"
-          LOCALATS_TEST_WHEEL="$wheel_path" "$PY" -m unittest discover -s packages/sdk-py/conformance_tests -t packages/sdk-py/conformance_tests
+          wheels=(packages/sdk-py/dist-py/*.whl)
+          LOCALATS_TEST_WHEEL="${wheels[0]}" "$PY" -m unittest discover -s packages/sdk-py/conformance_tests -t packages/sdk-py/conformance_tests
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
@@ -318,9 +318,38 @@ jobs:
       - name: Collect and verify Python distributions separately from checksums
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
           python3 -m pip install twine
+          rm -rf dist-py dist-py-meta
           mkdir -p dist-py dist-py-meta
-          find artifacts -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec cp {} dist-py/ \;
+          shopt -s nullglob
+          wheels=(artifacts/wheel-*/*.whl)
+          sdists=(artifacts/python-sdist/*.tar.gz)
+          if (( ${#wheels[@]} != 5 || ${#sdists[@]} != 1 )); then
+            printf 'Expected 5 wheels and 1 sdist, found %d wheels and %d sdists.\n' "${#wheels[@]}" "${#sdists[@]}" >&2
+            exit 1
+          fi
+          python3 - "$version" "${sdists[0]}" "${wheels[@]}" <<'PY'
+          import os, re, sys
+          version, sdist, *wheels = sys.argv[1:]
+          expected_sdist = f"localats-{version}.tar.gz"
+          if os.path.basename(sdist) != expected_sdist:
+              raise SystemExit(f"Unexpected sdist filename: {os.path.basename(sdist)} != {expected_sdist}")
+          prefix = re.escape(f"localats-{version}-cp310-abi3-")
+          expected_patterns = [
+              rf"^{prefix}manylinux_2_28_x86_64\.whl$",
+              rf"^{prefix}manylinux_2_28_aarch64\.whl$",
+              rf"^{prefix}macosx_\d+_\d+_arm64\.whl$",
+              rf"^{prefix}macosx_\d+_\d+_x86_64\.whl$",
+              rf"^{prefix}win_amd64\.whl$",
+          ]
+          names = [os.path.basename(w) for w in wheels]
+          for pattern in expected_patterns:
+              matches = [n for n in names if re.fullmatch(pattern, n)]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected 1 wheel matching {pattern}, got {matches} (all: {names})")
+          PY
+          cp "${wheels[@]}" "${sdists[@]}" dist-py/
           ls -lh dist-py
           twine check --strict dist-py/*.whl dist-py/*.tar.gz
           (cd dist-py && sha256sum -- *.whl *.tar.gz > ../dist-py-meta/SHA256SUMS)
@@ -352,7 +381,7 @@ jobs:
             pkg="${pair%%:*}"
             tgz="${pair#*:}"
             expected_sri="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
-            if pub_sri="$(npm view "$pkg@$version" dist.integrity --json --registry=https://registry.npmjs.org --userconfig=/dev/null --fetch-retries=0 --fetch-timeout=15000 2>"$npm_err")"; then
+            if pub_sri="$(npm view "$pkg@$version" dist.integrity --json --registry=https://registry.npmjs.org --userconfig=/dev/null --fetch-retries=2 --fetch-timeout=15000 2>"$npm_err")"; then
               if [[ "$pub_sri" != "\"$expected_sri\"" ]]; then
                 printf 'Preflight failed: npm %s@%s has divergent integrity (%s != "%s").\n' "$pkg" "$version" "$pub_sri" "$expected_sri" >&2
                 exit 1
@@ -478,7 +507,7 @@ jobs:
   publish-npm:
     needs: verify-all-artifacts
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       id-token: write
@@ -501,8 +530,8 @@ jobs:
           set -euo pipefail
           (cd dist-npm && sha256sum -c SHA256SUMS)
           version="${GITHUB_REF_NAME#v}"
-          sdk_tarball="dist-npm/cognical-localats-${version}.tgz"
-          mcp_tarball="dist-npm/cognical-localats-mcp-${version}.tgz"
+          sdk_tarball="./dist-npm/cognical-localats-${version}.tgz"
+          mcp_tarball="./dist-npm/cognical-localats-mcp-${version}.tgz"
           test -f "$sdk_tarball"
           test -f "$mcp_tarball"
 
@@ -510,48 +539,66 @@ jobs:
           trap 'rm -f "$registry_errors"' EXIT
 
           tarball_sri() {
-            printf 'sha512-%s' "$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"
+            local digest
+            digest="$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"
+            test -n "$digest"
+            printf 'sha512-%s' "$digest"
           }
 
           published() {
             local package="$1" expected_sri="$2" published_sri
             if published_sri="$(env -u NODE_AUTH_TOKEN npm view "$package@$version" dist.integrity --json \
               --registry=https://registry.npmjs.org --userconfig=/dev/null \
-              --fetch-retries=0 --fetch-timeout=15000 2>"$registry_errors")"; then
+              --fetch-retries=1 --fetch-timeout=15000 2>"$registry_errors")"; then
               if [[ "$published_sri" == "\"$expected_sri\"" ]]; then return 0; fi
               printf 'Published integrity mismatch for %s@%s: expected "%s", got %s.\n' "$package" "$version" "$expected_sri" "$published_sri" >&2
               return 2
             fi
             if grep -Eq '(^|[[:space:]])E404([[:space:]]|$)' "$registry_errors"; then return 1; fi
-            printf 'Registry verification failed for %s.\n' "$package" >&2
-            return 2
+            printf 'Transient registry lookup failure for %s: %s\n' "$package" "$(head -n 3 "$registry_errors" | tr '\n' ' ')" >&2
+            return 3
           }
 
-          publish_tarball() {
-            local package="$1" tarball="$2" expected_sri status attempt
-            expected_sri="$(tarball_sri "$tarball")"
-            if published "$package" "$expected_sri"; then
-              printf '%s@%s is already published with matching integrity.\n' "$package" "$version"
-              return 0
-            else
-              status=$?
-              if [[ "$status" != 1 ]]; then return "$status"; fi
-            fi
-            test -n "$NODE_AUTH_TOKEN"
-            npm publish "$tarball" --ignore-scripts --registry=https://registry.npmjs.org --access public --provenance
-            for ((attempt=0; attempt<18; attempt++)); do
-              if published "$package" "$expected_sri"; then return 0; else status=$?; fi
-              if [[ "$status" != 1 ]]; then return "$status"; fi
-              sleep 5
+          wait_until_published() {
+            local package="$1" expected_sri="$2" status attempt
+            for ((attempt=0; attempt<36; attempt++)); do
+              if published "$package" "$expected_sri"; then
+                return 0
+              else
+                status=$?
+              fi
+              if [[ "$status" == 2 ]]; then return 2; fi
+              sleep 10
             done
             printf 'Published version did not become visible with matching integrity for %s.\n' "$package" >&2
             return 1
           }
 
+          publish_tarball() {
+            local package="$1" tarball="$2" expected_sri status attempt
+            expected_sri="$(tarball_sri "$tarball")"
+            status=3
+            for ((attempt=0; attempt<3; attempt++)); do
+              if published "$package" "$expected_sri"; then
+                printf '%s@%s is already published with matching integrity.\n' "$package" "$version"
+                return 0
+              else
+                status=$?
+              fi
+              if [[ "$status" == 1 || "$status" == 2 ]]; then break; fi
+              sleep 5
+            done
+            if [[ "$status" != 1 ]]; then return "$status"; fi
+            if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+              env -u NODE_AUTH_TOKEN npm publish "$tarball" --ignore-scripts --registry=https://registry.npmjs.org --userconfig=/dev/null --access public --provenance
+            else
+              npm publish "$tarball" --ignore-scripts --registry=https://registry.npmjs.org --access public --provenance
+            fi
+            wait_until_published "$package" "$expected_sri"
+          }
+
           publish_tarball '@cognical/localats' "$sdk_tarball"
           publish_tarball '@cognical/localats-mcp' "$mcp_tarball"
-          published '@cognical/localats' "$(tarball_sri "$sdk_tarball")"
-          published '@cognical/localats-mcp' "$(tarball_sri "$mcp_tarball")"
 
   publish-pypi:
     needs: verify-all-artifacts
@@ -653,14 +700,24 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           (cd dist-py && sha256sum -c SHA256SUMS)
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          expected_names="$(find dist-py -maxdepth 1 -type f -exec basename {} \; | sort)"
+          view_err="$(mktemp)"
+          trap 'rm -f "$view_err"' EXIT
+          if release_json="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets 2>"$view_err")"; then
+            is_draft="$(printf '%s' "$release_json" | jq -r '.isDraft')"
+            is_pre="$(printf '%s' "$release_json" | jq -r '.isPrerelease')"
+            if [[ "$is_draft" != "false" || "$is_pre" != "false" ]]; then
+              printf 'Existing release %s must be published and non-prerelease (isDraft=%s, isPrerelease=%s).\n' "$tag" "$is_draft" "$is_pre" >&2
+              exit 1
+            fi
             existing_dir="$(mktemp -d)"
-            trap 'rm -rf "$existing_dir"' EXIT
-            mapfile -t existing_names < <(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-            if (( ${#existing_names[@]} > 0 )); then
+            trap 'rm -rf "$view_err" "$existing_dir"' EXIT
+            existing_list="$(printf '%s' "$release_json" | jq -r '.assets[].name')"
+            if [[ -n "$existing_list" ]]; then
               gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$existing_dir"
             fi
-            for name in "${existing_names[@]}"; do
+            while IFS= read -r name; do
+              [[ -z "$name" ]] && continue
               if [[ ! -f "dist-py/$name" ]]; then
                 printf 'Existing GitHub release %s contains unexpected asset %s; refusing to finalize.\n' "$tag" "$name" >&2
                 exit 1
@@ -669,7 +726,7 @@ jobs:
                 printf 'Existing GitHub release %s has divergent asset %s; refusing to overwrite.\n' "$tag" "$name" >&2
                 exit 1
               fi
-            done
+            done <<< "$existing_list"
             missing_dists=()
             for path in dist-py/*.whl dist-py/*.tar.gz; do
               [[ -e "$path" ]] || continue
@@ -684,14 +741,28 @@ jobs:
             if [[ ! -f "$existing_dir/SHA256SUMS" ]]; then
               gh release upload "$tag" dist-py/SHA256SUMS --repo "$GITHUB_REPOSITORY"
             fi
-            mapfile -t final_names < <(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)
-            mapfile -t expected_names < <(find dist-py -maxdepth 1 -type f -exec basename {} \; | sort)
-            if [[ "${final_names[*]}" != "${expected_names[*]}" ]]; then
-              printf 'Final GitHub release assets mismatch for %s.\n' "$tag" >&2
-              exit 1
-            fi
-          else
+          elif grep -qi 'release not found' "$view_err"; then
             gh release create "$tag" dist-py/* --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "LocalATS ${tag#v}" \
-              --notes "LocalATS unified Rust core crate, TypeScript SDK and local MCP server/CLI (with bundled deterministic WASM core), and Python SDK/CLI (with native PyO3 abi3 wheels and sdist). Attached Python distributions include SHA-256 checksums."
+              --notes "LocalATS Rust crate, TypeScript SDK, local MCP server/CLI, and Python SDK/CLI. Attached Python distributions include SHA-256 checksums."
+          else
+            cat "$view_err" >&2
+            exit 1
+          fi
+          final_ok=0
+          for ((attempt=0; attempt<12; attempt++)); do
+            if final_json="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets 2>/dev/null)"; then
+              final_names="$(printf '%s' "$final_json" | jq -r '.assets[].name' | sort)"
+              if [[ "$(printf '%s' "$final_json" | jq -r '.isDraft')" == "false" ]] \
+                && [[ "$(printf '%s' "$final_json" | jq -r '.isPrerelease')" == "false" ]] \
+                && [[ "$final_names" == "$expected_names" ]]; then
+                final_ok=1
+                break
+              fi
+            fi
+            sleep 5
+          done
+          if (( final_ok != 1 )); then
+            printf 'Final GitHub release verification failed for %s.\n' "$tag" >&2
+            exit 1
           fi
