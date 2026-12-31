@@ -423,10 +423,9 @@ fn match_value(text: &str, cap: &regex::Captures<'_>) -> Option<f64> {
             base + add
         } else if let Some(ones_idx) = ONES.iter().position(|&w| w == first) {
             (ones_idx + 1) as f64
-        } else if let Some(teens_idx) = TEENS.iter().position(|&w| w == first) {
-            (teens_idx + 10) as f64
         } else {
-            return None;
+            let teens_idx = TEENS.iter().position(|&w| w == first)?;
+            (teens_idx + 10) as f64
         }
     };
     if unit.starts_with("mo") {

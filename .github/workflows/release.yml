@@ -215,7 +215,8 @@ jobs:
           "$PY" -m pip install --no-deps packages/sdk-py/dist-py/*.whl
           "$PY" -m pip install jsonschema
           "$PY" -c "import localats, localats._localats_core as core; print('Loaded:', core.__file__)"
-          "$PY" -m unittest discover -s packages/sdk-py/conformance_tests -t packages/sdk-py/conformance_tests
+          wheel_path="$(ls packages/sdk-py/dist-py/*.whl | head -n 1)"
+          LOCALATS_TEST_WHEEL="$wheel_path" "$PY" -m unittest discover -s packages/sdk-py/conformance_tests -t packages/sdk-py/conformance_tests
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}

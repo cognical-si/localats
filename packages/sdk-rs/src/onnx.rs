@@ -876,7 +876,7 @@ impl ReaderBackend for OnnxBackend {
             ));
         }
         let mut bio = Vec::with_capacity(length);
-        for chunk in bio_data.chunks_exact(5) {
+        for chunk in bio_data.as_chunks::<5>().0 {
             bio.push([
                 f64::from(chunk[0]),
                 f64::from(chunk[1]),
@@ -922,7 +922,7 @@ impl ReaderBackend for OnnxBackend {
             ));
         }
         let mut support = Vec::with_capacity(req_count);
-        for chunk in sup_data.chunks_exact(4) {
+        for chunk in sup_data.as_chunks::<4>().0 {
             support.push([
                 f64::from(chunk[0]),
                 f64::from(chunk[1]),

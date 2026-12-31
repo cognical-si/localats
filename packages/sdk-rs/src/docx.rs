@@ -1414,14 +1414,13 @@ impl McTracker {
                         }
                     }
                 }
-                "AlternateContent" => {
+                "AlternateContent"
                     if self
                         .stack
                         .last()
-                        .is_some_and(|&(alt_depth, _)| alt_depth == eff_depth)
-                    {
-                        self.stack.pop();
-                    }
+                        .is_some_and(|&(alt_depth, _)| alt_depth == eff_depth) =>
+                {
+                    self.stack.pop();
                 }
                 _ => {}
             }

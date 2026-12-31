@@ -581,15 +581,11 @@ fn audit_copy_inner(
                 let idx = merged.partition_point(|&(_, e)| e <= item.char_start);
                 merged.get(idx).is_some_and(|&(s, _)| s < item.char_end)
             });
-            if has_stuff_hit
+            has_stuff_hit
                 && ((copied_overlap_chars(item.char_start, item.char_end, &stuffing_refs) as f64)
                     / span_len
                     >= 0.5
                     || non_copied_word_count(item, &all_copied_refs) < 6)
-            {
-                return true;
-            }
-            false
         };
 
         if is_copy_overlap(&finding.evidence_spans[0]) {

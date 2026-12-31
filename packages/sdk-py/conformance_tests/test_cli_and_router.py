@@ -256,23 +256,28 @@ class TestPythonPackaging(unittest.TestCase):
     )
     def test_wheel_and_sdist_include_cli_and_assets(self):
         maturin_bin = __import__("shutil").which("maturin")
+        prebuilt_wheel = os.environ.get("LOCALATS_TEST_WHEEL")
         with TemporaryDirectory(prefix="localats-py-build-") as temporary:
             output = Path(temporary) / "dist"
             output.mkdir(parents=True, exist_ok=True)
-            wheel_res = subprocess.run(
-                [maturin_bin, "build", "--release", "--interpreter", sys.executable, "--out", str(output)],
-                cwd=str(_PACKAGE),
-                capture_output=True, text=True, timeout=180, check=False,
-            )
-            self.assertEqual(wheel_res.returncode, 0, wheel_res.stdout + wheel_res.stderr)
+            if prebuilt_wheel and Path(prebuilt_wheel).is_file():
+                wheel_path = Path(prebuilt_wheel)
+            else:
+                wheel_res = subprocess.run(
+                    [maturin_bin, "build", "--release", "--interpreter", sys.executable, "--out", str(output)],
+                    cwd=str(_PACKAGE),
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False,
+                )
+                self.assertEqual(wheel_res.returncode, 0, (wheel_res.stdout or "") + (wheel_res.stderr or ""))
+                wheel_path = next(output.glob("*.whl"))
             sdist_res = subprocess.run(
                 [maturin_bin, "sdist", "--out", str(output)],
                 cwd=str(_PACKAGE),
-                capture_output=True, text=True, timeout=180, check=False,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, check=False,
             )
-            self.assertEqual(sdist_res.returncode, 0, sdist_res.stdout + sdist_res.stderr)
+            self.assertEqual(sdist_res.returncode, 0, (sdist_res.stdout or "") + (sdist_res.stderr or ""))
             data = ["localats/cli.py", "localats/router-data.json", "localats/py.typed", "localats/_localats_core.pyi"]
-            with ZipFile(next(output.glob("*.whl"))) as wheel:
+            with ZipFile(wheel_path) as wheel:
                 names = wheel.namelist()
                 self.assertTrue(set(data).issubset(names), f"Missing expected wheel entries: {set(data) - set(names)}")
                 self.assertTrue(
