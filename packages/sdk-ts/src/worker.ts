@@ -1,47 +1,25 @@
-import { LocalAtsLimitError } from "./inference/pipeline.js";
-import { extractDocument } from "./ingest/index.js";
-import { PackLoadError } from "./runtime/pack-store.js";
-import { WorkerSession } from "./runtime/worker-session.js";
 import type { Reply, Request } from "./runtime/onnx-worker.js";
 
-const MAX_TEXT = 200_000;
+// Keep this module entrypoint free of static imports that use top-level await
+// (such as core/bindings.ts). In ES module Web Workers, registering onmessage
+// after a top-level await causes early postMessage() calls from the main thread
+// to be dropped while WASM initialization is in flight.
 const worker = self as unknown as DedicatedWorkerGlobalScope;
-const controllers = new Map<number, AbortController>();
-const session = new WorkerSession();
+const runtimePromise = import("./runtime/worker-entry.js");
 
-worker.onmessage = async ({ data }: MessageEvent<Request>) => {
-  const { id, action } = data;
-  if (action === "abort") {
-    controllers.get(id)?.abort();
+worker.onmessage = ({ data }: MessageEvent<Request>) => {
+  if (data.action === "abort") {
+    void runtimePromise.then(({ abortWorkerRequest }) => abortWorkerRequest(data.id)).catch(() => undefined);
     return;
   }
-  const controller = new AbortController();
-  controllers.set(id, controller);
-  const send = (message: Reply) => worker.postMessage(message);
-  try {
-    if (action === "create") {
-      const result = await session.load(id, data.options, controller.signal,
-        (loaded, total) => send({ id, progress: [loaded, total] }));
-      send({ id, result });
-    } else if (action === "extract") {
-      const { prepared } = await extractDocument(data.input, undefined, controller.signal);
-      if (prepared.text.length > MAX_TEXT) throw new Error("The extracted text is too long. Paste a shorter version.");
-      send({ id, result: prepared });
-    } else {
-      send({ id, result: await session.audit(data.loadId, { ...data.input, signal: controller.signal }, data.identity) });
-    }
-  } catch (error) {
-    send({
-      id,
-      error: error instanceof Error ? error.message : String(error),
-      name: error instanceof Error ? error.name : "Error",
-      ...(error instanceof PackLoadError
-        ? { code: error.code }
-        : error instanceof LocalAtsLimitError
-          ? { code: "FILE_LIMIT_EXCEEDED" as const }
-          : {}),
-    });
-  } finally {
-    controllers.delete(id);
-  }
+  void runtimePromise.then(
+    ({ handleWorkerRequest }) => handleWorkerRequest(worker, data),
+    (error: unknown) => {
+      worker.postMessage({
+        id: data.id,
+        error: error instanceof Error ? error.message : String(error),
+        name: error instanceof Error ? error.name : "Error",
+      } satisfies Reply);
+    },
+  );
 };
