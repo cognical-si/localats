@@ -30,6 +30,7 @@ await cp(join(dirname(fflate), "..", "LICENSE"), join(licenses, "fflate.txt"));
 const origins = new Set(["https://models.localats.com", "https://localats.com", "https://app.localats.com"]);
 const allowedUrls = new Set(["https://github.com/cognical-si/localats"]);
 const documentUrls = new Map([
+  ["index.html", new Set(["https://cognical.si/"])],
   ["humans.txt", new Set(["https://app.localats.com/", "https://cognical.si/"])],
   [".well-known/security.txt", new Set(["https://app.localats.com/.well-known/security.txt"])],
 ]);

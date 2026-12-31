@@ -1,9 +1,7 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.png">
-  <img src=".github/assets/logo-light.png" alt="LocalATS" width="260">
-</picture>
+<a href=".github/assets/logo-light.png#gh-light-mode-only"><img src=".github/assets/logo-light.png" alt="LocalATS" width="400"></a>
+<a href=".github/assets/logo-dark.png#gh-dark-mode-only"><img src=".github/assets/logo-dark.png" alt="LocalATS" width="400"></a>
 
 ### See how your résumé matches the job, line by line.
 
@@ -54,7 +52,9 @@ LocalATS doesn't borrow a general-purpose chatbot. It runs on our own custom mod
 - **Small.** 24 million parameters in a 37 MB file (under 40 MB with its tokenizer), light enough to run in a browser tab.
 - **Yours to run.** It works on your own device, with no GPU and no cloud service behind it.
 
-It's on Hugging Face, along with the rest of our work:
+Hugging Face hosts the [24M browser model](https://huggingface.co/cognical/localats-v2-24m-tech-en) under Apache 2.0, along with the commercial [68M CPU Pro](https://huggingface.co/cognical/localats-v2-68m-tech-en) and [1B server](https://huggingface.co/cognical/localats-v2-1b-tech-en) models under CC BY-NC 4.0 (with separate commercial licensing). See the [benchmarks](https://localats.com/benchmarks/) for the results and tested configurations.
+
+The [model manifest](https://models.localats.com/localats-v2-24m-tech-en/model_manifest.json) identifies the released browser weights and tokenizer. The quick start below installs the model pack for local use.
 
 <p>
 <a href="https://huggingface.co/cognical/localats-v2-24m-tech-en"><img src=".github/assets/meet-model.png" alt="Meet the model on Hugging Face" height="48"></a>&nbsp;
@@ -220,7 +220,7 @@ Your résumé is nobody's business but yours.
 <p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/phone-dark.webp">
-  <img src=".github/assets/phone-light.webp" alt="The LocalATS match report and an open requirement on a phone, with 0 bytes uploaded shown below">
+  <img src=".github/assets/phone-light.webp" width="360" alt="The LocalATS match report and an open requirement on a phone, with 0 bytes uploaded shown below">
 </picture>
 </p>
 
@@ -274,6 +274,8 @@ npm run dev:browser
 | [`skills/localats`](skills/localats) | Agent skill |
 
 Found a bug or have an idea? [Open an issue](https://github.com/cognical-si/localats/issues). Please leave real résumés out of it.
+
+For questions or private feedback, email [hello@localats.com](mailto:hello@localats.com).
 
 ## License
 
