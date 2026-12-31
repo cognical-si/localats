@@ -283,6 +283,8 @@ jobs:
           name: wheel-ubuntu-latest-x86_64
           path: dist-wheel
       - name: Run mandatory Node vs Python ORT parity test against installed wheel
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           set -euo pipefail
           python3 -m venv parity-venv
