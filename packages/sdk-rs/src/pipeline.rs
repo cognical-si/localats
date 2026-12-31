@@ -203,7 +203,7 @@ fn hash_requirement_specs(specs: &[RequirementSpec]) -> String {
 
 /// Per-audit options passed to [`LocalAts::audit`] or [`audit_resume`].
 ///
-/// This struct is `Send + Sync` so it can be moved safely into Tauri or tokio blocking workers.
+/// This struct is `Send + Sync` so it can be moved safely into background worker threads.
 #[derive(Debug, Clone, Default)]
 pub struct AuditOptions<'a> {
     /// Override the client's default scoring policy for this audit.

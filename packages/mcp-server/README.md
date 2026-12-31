@@ -1,84 +1,107 @@
-# LocalATS MCP
+# LocalATS MCP & CLI
 
-LocalATS compares resumes and job descriptions on your computer. The stdio server provides `audit_resume`, `batch_triage`, `extract_document`, and `model_status`. It requires Node.js 22.13 or newer and a verified LocalATS model pack. The tools operate offline and do not modify files.
+[![npm](https://img.shields.io/npm/v/@cognical/localats-mcp.svg)](https://www.npmjs.com/package/@cognical/localats-mcp)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](https://github.com/cognical-si/localats/blob/main/LICENSE)
 
-## Configure a local MCP host
+Local stdio MCP server and command-line tool for offline, evidence-grounded resume auditing.
 
-These examples pin `@cognical/localats-mcp@2.0.0`. They assume the package is already installed or available in the local npm cache. Replace both example paths with absolute paths. Restart the client after updating its configuration.
+`@cognical/localats-mcp` provides:
+- **`localats-mcp`**: A read-only local stdio MCP server exposing `audit_resume`, `batch_triage`, `extract_document`, and `model_status`.
+- **`localats`**: A command-line tool for installing verified model packs, auditing individual resumes, and triaging folders of candidates offline.
 
-Use this `mcpServers` entry for Claude Desktop, Cursor, Gemini CLI, and LM Studio. In Antigravity, open the raw MCP configuration editor and add the entry there.
+Requires **Node.js 22.13** or newer. All auditing tools run offline and never modify your files.
+
+## Install & Provision a Model
+
+```sh
+npm install -g @cognical/localats-mcp
+
+# Download and verify the open 24M browser/CPU model pack (under 40 MB)
+localats model install localats-v2-24m-tech-en
+localats model-status --offline --json
+```
+
+To use an existing flat directory containing `model_manifest.json`, `tokenizer.json`, and the `.onnx` file (for example in an air-gapped setup), pass `--model-dir /path/to/model-pack`. That directory is read-only and implies `--offline`.
+
+## Configure an MCP Client
+
+Replace `/path/to/documents` with the absolute directory you authorize LocalATS to read, then restart your client.
+
+### Claude Desktop, Cursor, Gemini CLI, and LM Studio
 
 ```json
 {
   "mcpServers": {
     "localats": {
-      "command": "npm",
-      "args": [
-        "exec", "--offline", "--yes", "--package=@cognical/localats-mcp@2.0.0", "--",
-        "localats-mcp", "--allow-dir", "/path/to/documents", "--model-dir", "/path/to/model-pack"
-      ]
+      "command": "localats-mcp",
+      "args": ["--allow-dir", "/path/to/documents"]
     }
   }
 }
 ```
 
-See [Claude Desktop and Cursor configuration](https://py.sdk.modelcontextprotocol.io/get-started/real-host/), [Gemini CLI MCP configuration](https://geminicli.com/docs/tools/mcp-server/), and [LM Studio MCP configuration](https://lmstudio.ai/docs/app/plugins/mcp).
+### Claude Code
 
-For VS Code, put the same command and arguments in `servers.localats` in `.vscode/mcp.json` and set `"type": "stdio"`. [VS Code MCP configuration](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)
+```sh
+claude mcp add --transport stdio localats -- localats-mcp --allow-dir /path/to/documents
+```
 
-For Codex, add this section to `~/.codex/config.toml`. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+### Codex (`~/.codex/config.toml`)
 
 ```toml
 [mcp_servers.localats]
-command = "npm"
-args = [
-  "exec", "--offline", "--yes", "--package=@cognical/localats-mcp@2.0.0", "--",
-  "localats-mcp", "--allow-dir", "/path/to/documents", "--model-dir", "/path/to/model-pack"
-]
+command = "localats-mcp"
+args = ["--allow-dir", "/path/to/documents"]
 ```
 
-Ollama can provide a model to an MCP-capable host or bridge. The host launches LocalATS and routes tool calls over stdio.
+### VS Code (`.vscode/mcp.json`)
 
-## Provision a model
-
-With `@cognical/localats-mcp@2.0.0` installed, run:
-
-```sh
-localats model install localats-v2-24m-tech-en
-localats model-status --offline --json
+```json
+{
+  "servers": {
+    "localats": {
+      "type": "stdio",
+      "command": "localats-mcp",
+      "args": ["--allow-dir", "/path/to/documents"]
+    }
+  }
+}
 ```
 
-Installation downloads and verifies the pinned model and tokenizer over HTTPS. The managed cache uses the pack ID and version as subdirectories. To use an existing flat pack containing the manifest, tokenizer, and ONNX model, pass `--model-dir /path/to/model-pack`. This location is read-only and implies `--offline`. The installer requires the managed cache and an online configuration. To use the same managed cache from a local MCP host, omit `--model-dir` in its configuration.
+To point an MCP host at a pre-provisioned flat pack directory instead of the managed cache, add `"--model-dir", "/path/to/model-pack"` to `args`.
 
-## Run the Node CLI
+## Command-Line Usage
 
 ```sh
-localats audit /path/to/documents/resume.txt /path/to/documents/job.txt --allow-dir /path/to/documents --json
+# Audit a single resume against a job description
+localats audit /path/to/documents/resume.pdf /path/to/documents/job.txt --allow-dir /path/to/documents --json
+
+# Include supporting resume quotes in structured output
+localats audit /path/to/documents/resume.pdf /path/to/documents/job.txt --allow-dir /path/to/documents --allow-document-text --include-quotes --json
+
+# Triage a folder of resumes against one job
 localats triage /path/to/documents/resumes /path/to/documents/job.txt --allow-dir /path/to/documents --top-k 5 --json
+
+# Inspect document extraction diagnostics
 localats extract /path/to/documents/resume.pdf --allow-dir /path/to/documents --diagnostics-only --json
-localats --help
 ```
 
-The audit and triage commands accept `--language`, `--segment`, and `--model` for routing, plus `--policy strict|balanced` and `--date YYYY-MM-DD`. Segment fallback requires `--allow-fallback`. Audit, triage, and status run offline using the managed cache or a verified `--model-dir`.
-
-Terminal summaries omit document text and filenames. To request source quotes in structured output, pass `--allow-document-text --include-quotes --json` to audit. To request extracted text, pass `--allow-document-text --json` to extract and omit `--diagnostics-only`. Triage can include filenames in JSON when the operator permits text and supplies both `--no-summary-only` and `--no-redact-pii`.
+Options: `--language`, `--segment`, `--model`, `--policy strict|balanced`, `--date YYYY-MM-DD`, and `--allow-fallback` (exploratory segment fallback).
 
 | Command | Exit 0 | Exit 2 | Exit 1 |
 | --- | --- | --- | --- |
 | `model install` | Verified pack installed | | Error |
 | `model-status` | Verified pack ready | Pack missing | Integrity failure or error |
-| `audit` | Strong Match | Valid non-strong outcome | Error |
-| `triage` | No candidate errors | Results with candidate errors | Fatal error or errors with zero scored candidates |
+| `audit` | Strong Match | Valid non-strong match | Error |
+| `triage` | All scored candidates succeeded (or folder has no supported files) | Partial results with candidate errors | Fatal error or non-empty folder with zero scored candidates |
 | `extract` | Extracted successfully | | Error |
 
-## File access and disclosure
+## Privacy & File Access Boundaries
 
-Grant document directories with `--allow-dir`. Access starts denied. Grant only directories protected from concurrent replacement by other local users. The broker checks canonical containment and reads regular files from their verified descriptors, with a 25 MiB per-file limit. [Node filesystem flags](https://nodejs.org/docs/latest-v22.x/api/fs.html#file-open-constants)
+- **Deny-by-default filesystem access:** Files cannot be read unless explicitly authorized with `--allow-dir`, with a 25 MiB per-file limit.
+- **Quiet by default:** Summaries omit resume text, quotes, and original filenames unless the operator passes `--allow-document-text` and the tool call explicitly requests them.
+- **Host data boundary:** LocalATS runs locally on your machine, but if your MCP host uses a cloud LLM, tool results returned to the host may be sent to that provider.
 
-Audits and triage report coverage by default. `--allow-document-text` grants opt-in disclosure of quotes, extracted text, or filenames when explicitly requested in the tool arguments. If your MCP host sends tool responses to a cloud model, the information in those responses can leave your machine.
+## License
 
-The parser and inference each use a dedicated child process. Child output is drained and discarded so it stays out of the JSON-RPC stream. OS-level filesystem and network confinement requires an external sandbox policy.
-
-## Verify locally
-
-Run `npm run build && npm test` in this package. For native Node and Python parity, install ONNX Runtime in an isolated Python environment and set `LOCALATS_PARITY_PYTHON` to that interpreter. Without a compatible Python ONNX Runtime, the parity test is skipped. The test uses the frozen multi-window fixtures and synthetic model weights.
+Licensed under the Apache License, Version 2.0. See [LICENSE](https://github.com/cognical-si/localats/blob/main/LICENSE).

@@ -1,97 +1,143 @@
 # localats
 
-Offline, evidence-grounded resume-to-job-description audit engine for Rust and Tauri desktop applications.
+[![crates.io](https://img.shields.io/crates/v/localats.svg)](https://crates.io/crates/localats)
+[![docs.rs](https://docs.rs/localats/badge.svg)](https://docs.rs/localats)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](https://github.com/cognical-si/localats/blob/main/LICENSE)
 
-`localats` implements the LocalATS v2 specification (`localats.audit.v1`) and validates against all 12 golden conformance fixtures shared across the TypeScript and Python SDKs:
+Offline, evidence-grounded resume-to-job-description auditing and ONNX inference for Rust.
 
-- Pure-Rust core with `#![forbid(unsafe_code)]`, linear-time regexes, O(N log N) ByteLevel BPE tokenization, and zero native dependencies by default.
-- Exact NFC normalization with offset tracking and UTF-16 wire span projection.
-- Deterministic requirement extraction, timeline/date parsing, tech-skill hierarchy DAG matching, and precision guardrails (tenure, skill scope, credential/clearance, JD copy/stuffing, and null-evidence gating).
-- Fail-closed model catalog routing (`resolve_model_pack` and `resolve_desktop_pack`) and pinned SHA-256 / exact-byte manifest verification compatible with Node-installed shared model caches.
-- Optional `onnx` feature for native ONNX Runtime inference (`localats-v2-68m-tech-en` desktop default and `localats-v2-24m-tech-en` lightweight tier).
-- Optional `docx` feature for hardened DOCX extraction with pre-parse ZIP central directory validation, Info-ZIP Unicode path checks, decompression-ratio caps, interned namespace-ID streaming XML parsing, `docDefaults` and memoized style-inherited hidden-text resolution, active section-referenced header/footer gating, document-wide resource budgets, and O(N) table rendering.
-- Optional `cli` feature providing the `localats-rs` offline CLI with retained capability-based `--allow-dir`, deny-by-default `--allow-document-text`, and bounded, deadline-enforced child-process inference isolation.
+`localats` extracts job requirements, matches each requirement to supporting lines in a resume, computes weighted coverage and tenure checks, and returns structured labels (`Supported`, `Partial`, `NotEvidenced`, `Contradicted`) with character-offset evidence spans. Everything runs locally on your machine with zero network calls during an audit.
+
+## Highlights
+
+- **Offline and private:** Runs entirely on-device with no cloud API calls or telemetry.
+- **Evidence-grounded findings:** Findings include supporting resume quotes and character offsets when evidence is present, along with timeline duration checks and copy/keyword-stuffing guards.
+- **Safe Rust core:** `#![forbid(unsafe_code)]`, linear-time regular expression matching, and zero native dependencies by default.
+- **Verified model packs:** Validates parsed manifest metadata against pinned catalog descriptors and checks SHA-256 digests and exact file sizes for ONNX weights and tokenizers before loading.
+- **Modular features:** Opt into native ONNX Runtime inference (`onnx`), DOCX extraction (`docx`), or the `localats-rs` CLI (`cli`).
 
 ## Installation
 
-Add `localats` to your `Cargo.toml`:
-
-```toml
-[dependencies]
-localats = "2.0"
+```sh
+cargo add localats
 ```
 
-Enable optional features as needed:
+Or add it to `Cargo.toml` with optional features:
 
 ```toml
 [dependencies]
 localats = { version = "2.0", features = ["onnx", "docx"] }
 ```
 
+## Getting a Model Pack
+
+The `onnx` backend expects a local directory containing three files for a model pack (for example, `localats-v2-24m-tech-en`):
+
+- `localats-v2-24m-tech-en.onnx`
+- `tokenizer.json`
+- `model_manifest.json`
+
+Download the open Apache-2.0 24M model files from [Hugging Face](https://huggingface.co/cognical/localats-v2-24m-tech-en), or install them into the default cache (`~/.cache/localats/models/localats-v2-24m-tech-en/2.0.0`) with:
+
+```sh
+npx @cognical/localats-mcp model install localats-v2-24m-tech-en
+```
+
 ## Quick Start
+
+### Running an ONNX audit (`onnx` feature)
+
+`init_onnx_runtime` requires an absolute, non-symlink path to your platform ONNX Runtime shared library (`libonnxruntime.dylib`, `libonnxruntime.so`, or `onnxruntime.dll`).
+
+```rust,no_run
+use localats::{
+    init_onnx_runtime, resolve_desktop_pack, AuditOptions, LocalAts, OnnxBackend, OnnxOptions,
+    Policy, RouteResolution,
+};
+
+fn main() -> localats::Result<()> {
+    // Load the ONNX Runtime shared library once at startup (absolute, non-symlink path).
+    init_onnx_runtime("/path/to/libonnxruntime.dylib")?;
+
+    let resume = "\
+Alex Rivera - Senior Backend Software Engineer
+Experience
+Acme Cloud Systems, Senior Backend Engineer (Jan 2020 - Dec 2025)
+- Built and operated distributed microservices in Rust and Python for the core billing platform.
+- Designed PostgreSQL database schemas, tuned SQL queries for low latency, and led migrations with zero downtime.
+- Maintained Kubernetes clusters, Docker containers, and CI/CD pipelines across production environments.";
+
+    let job = "\
+We are hiring a Senior Backend Software Engineer to build and operate distributed cloud services for our platform team.
+Required:
+- 3+ years of production software engineering experience with Rust
+- Experience designing and tuning PostgreSQL databases in production
+Preferred:
+- Hands-on experience operating Kubernetes clusters and Docker containers";
+
+    // Resolve the English technology model pack (true = open 24M model, false = 68M model).
+    let pack = match resolve_desktop_pack(job, Some(resume), true, false)? {
+        RouteResolution::Ok { pack, .. } => *pack,
+        RouteResolution::Err(err) => {
+            eprintln!("Routing failed [{}]: {}", err.code, err.message);
+            return Ok(());
+        }
+    };
+
+    let backend = OnnxBackend::from_pack("/path/to/model-pack", pack, OnnxOptions::default())?;
+    let mut client = LocalAts::new(backend, Policy::Strict)?;
+    let report = client.audit(resume, job, "2026-12-31", AuditOptions::default())?;
+
+    println!("{} ({}%)", report.score.verdict, report.score.match_score);
+    for finding in &report.findings {
+        let quote = finding
+            .evidence_spans
+            .first()
+            .map(|span| span.quote.as_str())
+            .unwrap_or("(no supporting quote)");
+        println!("[{:?}] {} -> {}", finding.label, finding.text, quote);
+    }
+    Ok(())
+}
+```
+
+### Using a custom `ReaderBackend`
+
+The default feature set builds the full audit pipeline, tokenizer, timeline parser, and scoring guardrails without requiring ONNX Runtime:
 
 ```rust
 use localats::{AuditOptions, LocalAts, Policy, ReaderBackend};
 
 fn run_audit<B: ReaderBackend>(backend: B, resume: &str, job: &str) -> localats::Result<()> {
     let mut client = LocalAts::new(backend, Policy::Strict)?;
-    let report = client.audit(
-        resume,
-        job,
-        "2026-12-28",
-        AuditOptions::default(),
-    )?;
-    println!(
-        "{} ({}%)",
-        report.score.verdict, report.score.match_score
-    );
+    let report = client.audit(resume, job, "2026-12-31", AuditOptions::default())?;
+    println!("{} ({}%)", report.score.verdict, report.score.match_score);
     Ok(())
 }
 ```
 
-## Trusted ONNX Runtime Usage (`onnx` feature)
-
-Production desktop applications should:
-
-1. Initialize their bundled, signed ONNX Runtime shared library once at startup via `init_onnx_runtime(...)` (using an absolute regular non-symlink shared-library path) before calling any `ort` APIs directly. `init_onnx_runtime` pins the canonical path, rejects conflicting re-initialization and committed external environments, and prevents retrying a failed `ort` library load in the same process.
-2. Qualify the job and resume with `resolve_desktop_pack(...)` (defaulting to `localats-v2-68m-tech-en`, or `localats-v2-24m-tech-en` when lightweight mode is requested).
-3. Construct `OnnxBackend::from_pack(pack_dir, pack, options)` using the trusted catalog `AvailablePack` so `model_manifest.json`, `tokenizer.json`, and the `.onnx` weights are verified against pinned digests and exact byte sizes through a retained directory handle before loading into memory.
-
-```rust,ignore
-use localats::{
-    init_onnx_runtime, resolve_desktop_pack, AuditOptions, LocalAts, OnnxBackend, OnnxOptions,
-    Policy, RouteResolution,
-};
-
-init_onnx_runtime("/path/to/bundled/libonnxruntime.dylib")?;
-let RouteResolution::Ok { pack, .. } =
-    resolve_desktop_pack(job_text, Some(resume_text), false, false)?
-else {
-    return Ok(());
-};
-let backend = OnnxBackend::from_pack("/path/to/pack/dir", *pack, OnnxOptions::default())?;
-let mut client = LocalAts::new(backend, Policy::Strict)?;
-let report = client.audit(resume_text, job_text, "2026-12-28", AuditOptions::default())?;
-```
-
-For explicitly trusted custom ONNX models outside the built-in catalog, use `OnnxBackend::from_custom_manifest(path, trusted_manifest, tokenizer_bytes, options)`. Do not trust unverified manifests co-located beside untrusted weights.
-
 ## Feature Flags
 
-- `default`: Pure-Rust audit engine, tokenizer, structure parsers, guardrails, router, and manifest verification.
-- `onnx`: Native ONNX Runtime backend (`OnnxBackend`, `init_onnx_runtime`, `ExecutionProvider`) via `ort` (`load-dynamic`, ABI 21, verified on macOS ARM64 with ONNX Runtime 1.22.0 and 1.32.0; initializes the ORT global environment with telemetry disabled via `with_telemetry(false)`).
-- `onnx-coreml`, `onnx-directml`, `onnx-cuda`: Hardware execution provider support for `onnx` (select via `OnnxOptions::execution_provider`; disables silent CPU graph fallback during hardware session creation and falls back explicitly to CPU with `ModelInfo::fallback_reason` populated when full hardware placement is unavailable).
-- `docx`: Hardened DOCX text extractor (`extract_docx_resume`) and `DocumentMetadata::from_docx`.
-- `cli`: Builds the `localats-rs` binary (`audit`, `model-status`); implies `onnx`. For shared catalog and cache compatibility with the cross-SDK `localats.tool.audit.v1` contract, the CLI reports `engine.runtime = "node-cpu"` while the embedded `AuditReportV1` records the actual native provider (`CPUExecutionProvider`).
+| Feature | Description |
+| --- | --- |
+| `default` | Safe Rust audit engine, tokenizer, structure/timeline parsers, guardrails, model routing, and verified local file containment (`native-fs`). |
+| `onnx` | Native ONNX Runtime backend (`OnnxBackend`, `init_onnx_runtime`, `ExecutionProvider`) via dynamic library loading. |
+| `onnx-coreml` | CoreML execution provider support on macOS (implies `onnx`). |
+| `onnx-directml` | DirectML execution provider support on Windows (implies `onnx`). |
+| `onnx-cuda` | CUDA execution provider support on NVIDIA GPUs (implies `onnx`). |
+| `docx` | Offline DOCX text and hidden-text extraction (`extract_docx_resume`). |
+| `cli` | Builds the `localats-rs` command-line binary (implies `onnx`). |
 
-## Security and Validation Boundaries
+## Models
 
-- `#![forbid(unsafe_code)]` across the entire crate.
-- Capability-based directory containment (`ContainedDir` via `cap-primitives`) opening directory grants atomically without following symlink roots (including trailing `/` and `/.`), walking subdirectories via `open_dir_nofollow`, opening regular files with `FollowSymlinks::No` (`O_NONBLOCK | O_NOFOLLOW` on Unix and `FILE_FLAG_OPEN_REPARSE_POINT` on Windows), rejecting hard-linked document files (`nlink > 1`) on Unix, and rejecting UNC/network paths, Windows reserved device names (including `CONIN$`, `CONOUT$`, and superscript `COM¹`-`COM³`/`LPT¹`-`LPT³`), and alternate data streams across public path-taking helpers. OS-level ancestor symlinks above an authorized grant root (such as `/var -> /private/var` on macOS) are handled by the host OS.
-- Exact byte-size and SHA-256 verification for pinned model weights and tokenizers through the retained pack directory handle (with Unix `(dev, ino)` directory-identity verification in the worker on the same handle passed to `OnnxBackend::from_pack_dir`), using fallible `try_reserve_exact` bounded buffers (25 MiB document/tokenizer cap, 64 KiB metadata cap, 512 MiB ONNX buffer cap).
-- Linear-time Rust `regex` matching, O(N log N) BPE merging, iterative cycle validation in public graph helpers, fail-closed bounded incremental copy-stuffing analysis with cooperative cancellation, and incremental job-batch and resume-window limits.
-- Direct validation of finite BIO, support, and evidence logits and exact tensor shapes in `OnnxBackend::score`, plus full reader-output and prepared-job binding checks in the audit pipeline.
+LocalATS publishes specialist English technology models verified by SHA-256 checksums:
+
+- **`localats-v2-24m-tech-en`** (Apache-2.0, under 40 MB): Compact ONNX model for lightweight local and browser deployments.
+- **`localats-v2-68m-tech-en`** (CC BY-NC 4.0 / Commercial): Higher-accuracy CPU ONNX model requiring no GPU.
+- **`localats-v2-1b-tech-en`** (CC BY-NC 4.0 / Commercial): Server-grade BF16 safetensors flagship model (supported via the Python `localats[torch]` package).
+
+See [localats.com](https://localats.com/) and [localats.com/benchmarks/](https://localats.com/benchmarks/) for model cards, benchmarks, and usage notes.
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+Licensed under the Apache License, Version 2.0. See [LICENSE](https://github.com/cognical-si/localats/blob/main/LICENSE).

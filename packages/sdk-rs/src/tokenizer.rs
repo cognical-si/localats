@@ -1,4 +1,4 @@
-//! ByteLevel BPE tokenizer with exact offset parity to the LocalATS TS/Python SDKs.
+//! ByteLevel BPE tokenizer with UTF-16 character and UTF-8 byte offset mapping.
 //!
 //! Internal [`Token`] spans use Unicode scalar (`char`) indices; [`ByteLevelBpeTokenizer::encode_with_offsets`]
 //! emits UTF-16 `charStart`/`charEnd` and UTF-8 `byteStart`/`byteEnd` wire offsets.

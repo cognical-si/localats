@@ -584,7 +584,7 @@ pub fn default_desktop_pack() -> AvailablePack {
         .expect("default catalog must include localats-v2-68m-tech-en")
 }
 
-/// Return the embedded canonical `router-data.json` string for parity tests.
+/// Return the embedded canonical `router-data.json` payload.
 #[must_use]
 pub const fn embedded_router_data_json() -> &'static str {
     ROUTER_DATA_JSON
@@ -908,7 +908,7 @@ pub fn resolve_desktop_pack(
     resolve_model_pack(&req)
 }
 
-/// Fail-closed model pack resolver with exact TS/Python wire semantics.
+/// Resolve the model pack for a job description and optional resume.
 pub fn resolve_model_pack(input: &RouteRequest<'_>) -> Result<RouteResolution> {
     let default_cat;
     let catalog: &[PackDescriptor] = match input.catalog {

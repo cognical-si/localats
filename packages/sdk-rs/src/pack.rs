@@ -1,4 +1,4 @@
-//! Local model manifest validation, capability-based TOCTOU-free file opens, and pinned SHA-256 verification.
+//! Local model manifest validation, contained directory file loading, and SHA-256 pack verification.
 
 use std::collections::HashSet;
 #[cfg(feature = "native-fs")]

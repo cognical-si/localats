@@ -1,8 +1,8 @@
-//! Offline, evidence-grounded resume-to-job-description audit engine for LocalATS v2.
+//! Offline, evidence-grounded resume-to-job-description auditing and ONNX inference for Rust.
 //!
-//! This crate implements the canonical `localats.audit.v1` contract with `#![forbid(unsafe_code)]`,
-//! linear-time regexes, O(N log N) ByteLevel BPE tokenization, deterministic guardrails,
-//! fail-closed model catalog routing, and pinned SHA-256 pack verification.
+//! This crate implements the `localats.audit.v1` report contract with `#![forbid(unsafe_code)]`,
+//! linear-time regular expressions, ByteLevel BPE tokenization, deterministic scoring guardrails,
+//! language and segment routing, and verified local model pack loading.
 
 #![forbid(unsafe_code)]
 
